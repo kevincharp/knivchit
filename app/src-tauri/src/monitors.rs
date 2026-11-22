@@ -64,6 +64,22 @@ pub fn pick_monitor(monitors: &[MonitorGeom], cursor: Option<(f64, f64)>) -> Opt
         .map(|(i, _)| i)
 }
 
+/// Índice del monitor que contiene un punto LÓGICO (el del compositor). Tauri da posición y
+/// tamaño en píxeles físicos, así que cada monitor se pasa a lógico con su propia escala.
+pub fn pick_monitor_at_logical_point(monitors: &[MonitorGeom], point: (i32, i32)) -> Option<usize> {
+    let logical: Vec<MonitorGeom> = monitors
+        .iter()
+        .map(|m| MonitorGeom {
+            x: (m.x as f64 / m.scale_factor).round() as i32,
+            y: (m.y as f64 / m.scale_factor).round() as i32,
+            width: (m.width as f64 / m.scale_factor).round() as u32,
+            height: (m.height as f64 / m.scale_factor).round() as u32,
+            scale_factor: 1.0,
+        })
+        .collect();
+    pick_monitor(&logical, Some((point.0 as f64, point.1 as f64)))
+}
+
 /// Rectángulo de la imagen del portal que corresponde al monitor `index`.
 ///
 /// La imagen cubre la caja envolvente de todos los monitores, con origen en su esquina mínima. Si
@@ -160,6 +176,47 @@ mod tests {
     /// Caso medido en un GNOME real: 1600×900 + 1280×720, imagen 2880×900.
     fn two() -> Vec<MonitorGeom> {
         vec![mon(0, 0, 1600, 900, 1.0), mon(1600, 0, 1280, 720, 1.0)]
+    }
+
+    #[test]
+    fn pick_monitor_at_logical_point_handles_stacked_monitors_like_the_dev_machine() {
+        let m = vec![mon(0, 1080, 1920, 1200, 1.0), mon(0, 0, 1920, 1080, 1.0)];
+        assert_eq!(pick_monitor_at_logical_point(&m, (10, 10)), Some(1));
+        assert_eq!(pick_monitor_at_logical_point(&m, (10, 1500)), Some(0));
+        // el borde inferior del de arriba pertenece al de abajo
+        assert_eq!(pick_monitor_at_logical_point(&m, (10, 1079)), Some(1));
+        assert_eq!(pick_monitor_at_logical_point(&m, (10, 1080)), Some(0));
+    }
+
+    #[test]
+    fn pick_monitor_at_logical_point_stacked_with_the_top_monitor_first() {
+        let m = vec![mon(0, 0, 1920, 1080, 1.0), mon(0, 1080, 1920, 1200, 1.0)];
+        assert_eq!(pick_monitor_at_logical_point(&m, (10, 1079)), Some(0));
+        // el borde inferior del de arriba pertenece al de abajo, también con este orden
+        assert_eq!(pick_monitor_at_logical_point(&m, (10, 1080)), Some(1));
+    }
+
+    #[test]
+    fn pick_monitor_at_logical_point_edges_between_side_by_side_monitors() {
+        let m = two();
+        assert_eq!(pick_monitor_at_logical_point(&m, (1599, 100)), Some(0));
+        assert_eq!(pick_monitor_at_logical_point(&m, (1600, 100)), Some(1));
+        // fuera de todos: el más cercano
+        assert_eq!(pick_monitor_at_logical_point(&m, (5000, 100)), Some(1));
+        assert_eq!(pick_monitor_at_logical_point(&[], (0, 0)), None);
+    }
+
+    #[test]
+    fn pick_monitor_at_logical_point_converts_physical_geometry_by_each_scale() {
+        // escala 2 en el primero: 3840x2160 físicos = 1920x1080 lógicos; el segundo
+        // empieza en x lógico 1920
+        let m = vec![mon(0, 0, 3840, 2160, 2.0), mon(1920, 0, 1920, 1080, 1.0)];
+        assert_eq!(pick_monitor_at_logical_point(&m, (1919, 500)), Some(0));
+        assert_eq!(pick_monitor_at_logical_point(&m, (1920, 500)), Some(1));
+        // mixta: el segundo (escala 2) a la derecha, posición física 3840 = lógica 1920
+        let m = vec![mon(0, 0, 1920, 1080, 1.0), mon(3840, 0, 3840, 2160, 2.0)];
+        assert_eq!(pick_monitor_at_logical_point(&m, (1919, 500)), Some(0));
+        assert_eq!(pick_monitor_at_logical_point(&m, (2000, 500)), Some(1));
     }
 
     #[test]

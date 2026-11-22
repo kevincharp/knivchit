@@ -154,7 +154,14 @@ pub(crate) const MAIN_LABEL: &str = "main";
 ///
 /// Es una función libre (no un `#[tauri::command]`) para que el botón de la UI y el atajo global
 /// disparado desde D-Bus (ver `dbus::AppService`) puedan llamarla sin pasar por el IPC de Tauri.
-pub async fn trigger_capture(app: &AppHandle, trigger: Trigger) -> Result<(), String> {
+///
+/// `pointer`: posición lógica del puntero que mandó la extensión (el atajo); sin ella se intenta
+/// `cursor_position()` y, si tampoco, el primer monitor.
+pub async fn trigger_capture(
+    app: &AppHandle,
+    trigger: Trigger,
+    pointer: Option<(i32, i32)>,
+) -> Result<(), String> {
     let overlay_open = app.get_webview_window(OVERLAY_LABEL).is_some();
     let (generation, number) = match app
         .state::<CaptureActivity>()
@@ -177,7 +184,7 @@ pub async fn trigger_capture(app: &AppHandle, trigger: Trigger) -> Result<(), St
     // Desde aquí la ventana principal puede estar oculta. Si algo falla se vuelve a mostrar (el
     // usuario tiene que ver el motivo); con éxito no se restaura sola.
     let result = match acquire_photo(&env, trigger).await {
-        Ok(photo) => run_capture(app, generation, photo).await,
+        Ok(photo) => run_capture(app, generation, photo, pointer).await,
         Err(code) => Err(code.as_str().to_string()),
     };
     if result.is_err() {
@@ -296,13 +303,18 @@ const MAIN_HIDE_SETTLE: std::time::Duration = std::time::Duration::from_millis(3
 const MAIN_HIDE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 const MAIN_HIDE_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-async fn run_capture(app: &AppHandle, generation: u64, portal_path: PathBuf) -> Result<(), String> {
+async fn run_capture(
+    app: &AppHandle,
+    generation: u64,
+    portal_path: PathBuf,
+    pointer: Option<(i32, i32)>,
+) -> Result<(), String> {
     // El portal devuelve UNA imagen de todo el escritorio y el overlay
     // fullscreen cubre un solo monitor: se recorta al monitor bajo el cursor.
     // La copia propia (temporal 0600) reemplaza al original: el archivo que
     // el portal dejó en la carpeta del usuario se borra siempre, también si
     // el recorte falla.
-    let picked = pick_target_monitor(app, &portal_path);
+    let picked = pick_target_monitor(app, &portal_path, pointer);
     capture::remove_portal_original(&portal_path);
     let (pending_path, target) = picked?;
     let state = app.state::<CaptureState>();
@@ -380,6 +392,7 @@ async fn watch_idle(app: AppHandle, generation: u64) {
 fn pick_target_monitor(
     app: &AppHandle,
     portal_path: &Path,
+    pointer: Option<(i32, i32)>,
 ) -> Result<(PathBuf, Option<usize>), String> {
     let monitors = app.available_monitors().unwrap_or_default();
     let geoms: Vec<MonitorGeom> = monitors
@@ -392,10 +405,15 @@ fn pick_target_monitor(
             scale_factor: m.scale_factor(),
         })
         .collect();
-    let cursor = app.cursor_position().ok().map(|p| (p.x, p.y));
     let (img_w, img_h) = image::image_dimensions(portal_path)
         .map_err(|e| format!("no se pudo leer la captura: {e}"))?;
-    let index = monitors::pick_monitor(&geoms, cursor);
+    let index = match pointer {
+        Some(point) => monitors::pick_monitor_at_logical_point(&geoms, point),
+        None => {
+            let cursor = app.cursor_position().ok().map(|p| (p.x, p.y));
+            monitors::pick_monitor(&geoms, cursor)
+        }
+    };
     let rect = match index {
         Some(i) => monitors::crop_rect_for_monitor(&geoms, i, (img_w, img_h))?,
         None => CropRect { x: 0, y: 0, width: img_w, height: img_h },
@@ -461,7 +479,7 @@ pub async fn request_capture_permission(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn start_capture(app: AppHandle) -> Result<(), String> {
-    trigger_capture(&app, Trigger::Button).await
+    trigger_capture(&app, Trigger::Button, None).await
 }
 
 /// La ventana overlay pide la imagen recién capturada como data URL en vez

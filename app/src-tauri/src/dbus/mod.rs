@@ -7,13 +7,14 @@ use zbus::{fdo, interface, Connection};
 
 /// Servicio `org.knivchit.App` en `/org/knivchit/App`.
 ///
-/// `on_start_capture` es un callback opaco en vez de un `tauri::AppHandle`
+/// `on_start_capture` (recibe la posición lógica del puntero si la extensión la mandó, con
+/// `StartCaptureAt`) es un callback opaco en vez de un `tauri::AppHandle`
 /// directo — así `AppService` no depende de tipos de Tauri (que son
 /// genéricos sobre el runtime) y sigue siendo trivial de testear con un
 /// closure de prueba, ver `tests/dbus_contract.rs`.
 pub struct AppService {
     pub visible: Arc<AtomicBool>,
-    pub on_start_capture: Arc<dyn Fn() + Send + Sync>,
+    pub on_start_capture: Arc<dyn Fn(Option<(i32, i32)>) + Send + Sync>,
     /// Callback de `ShowMain`: igual que `on_start_capture`, opaco a propósito
     /// para no acoplar `AppService` a tipos de Tauri.
     pub on_show_main: Arc<dyn Fn() + Send + Sync>,
@@ -185,7 +186,22 @@ impl AppService {
     ) -> fdo::Result<()> {
         authorize(&self.trust, connection, &header, START_CAPTURE_CALLERS, "StartCapture")
             .await?;
-        (self.on_start_capture)();
+        (self.on_start_capture)(None);
+        Ok(())
+    }
+
+    /// Como `StartCapture`, con la posición del puntero en coordenadas lógicas globales de
+    /// Mutter: bajo Wayland la app no puede leerla y así captura el monitor correcto.
+    async fn start_capture_at(
+        &self,
+        x: i32,
+        y: i32,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<()> {
+        authorize(&self.trust, connection, &header, START_CAPTURE_CALLERS, "StartCaptureAt")
+            .await?;
+        (self.on_start_capture)(Some((x, y)));
         Ok(())
     }
 

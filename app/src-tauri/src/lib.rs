@@ -233,12 +233,12 @@ pub fn run() {
             // atajo global).
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let on_start_capture: std::sync::Arc<dyn Fn() + Send + Sync> = {
+                let on_start_capture: std::sync::Arc<dyn Fn(Option<(i32, i32)>) + Send + Sync> = {
                     let app_handle = app_handle.clone();
-                    std::sync::Arc::new(move || {
+                    std::sync::Arc::new(move |pointer| {
                         let app_handle = app_handle.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Err(e) = commands::capture_flow::trigger_capture(&app_handle, commands::capture_access::Trigger::Shortcut).await {
+                            if let Err(e) = commands::capture_flow::trigger_capture(&app_handle, commands::capture_access::Trigger::Shortcut, pointer).await {
                                 eprintln!("knivchit: no se pudo iniciar la captura: {e}");
                             }
                         });

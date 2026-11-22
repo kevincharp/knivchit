@@ -12,7 +12,7 @@ async fn toggle_popup_flips_visibility_state() {
     let visible = Arc::new(AtomicBool::new(false));
     let service = AppService {
         visible: visible.clone(),
-        on_start_capture: Arc::new(|| {}),
+        on_start_capture: Arc::new(|_| {}),
         on_show_main: Arc::new(|| {}),
         on_show_picker: Arc::new(|_| {}),
         trust: CallerTrust::AllowAny,
@@ -61,7 +61,7 @@ async fn start_capture_dbus_method_invokes_the_callback() {
     let called_clone = called.clone();
     let service = AppService {
         visible: Arc::new(AtomicBool::new(false)),
-        on_start_capture: Arc::new(move || called_clone.store(true, Ordering::SeqCst)),
+        on_start_capture: Arc::new(move |_| called_clone.store(true, Ordering::SeqCst)),
         on_show_main: Arc::new(|| {}),
         on_show_picker: Arc::new(|_| {}),
         trust: CallerTrust::AllowAny,
@@ -97,12 +97,56 @@ async fn start_capture_dbus_method_invokes_the_callback() {
 }
 
 #[tokio::test]
+async fn start_capture_at_passes_the_pointer_and_start_capture_passes_none() {
+    let bus = PrivateBus::spawn();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = received.clone();
+    let service = AppService {
+        visible: Arc::new(AtomicBool::new(false)),
+        on_start_capture: Arc::new(move |pointer| sink.lock().unwrap().push(pointer)),
+        on_show_main: Arc::new(|| {}),
+        on_show_picker: Arc::new(|_| {}),
+        trust: CallerTrust::AllowAny,
+    };
+    let server_conn = bus.connect().await;
+    server_conn.object_server().at("/org/knivchit/App", service).await.unwrap();
+    server_conn.request_name("org.knivchit.App.StartCaptureAtTest").await.unwrap();
+
+    let client_conn = bus.connect().await;
+    let proxy = zbus::Proxy::new(
+        &client_conn,
+        "org.knivchit.App.StartCaptureAtTest",
+        "/org/knivchit/App",
+        "org.knivchit.App",
+    )
+    .await
+    .unwrap();
+
+    proxy.call_method("StartCaptureAt", &(120i32, 1500i32)).await.unwrap();
+    proxy.call_method("StartCapture", &()).await.unwrap();
+    assert_eq!(*received.lock().unwrap(), vec![Some((120, 1500)), None]);
+}
+
+#[tokio::test]
+async fn enforced_denies_start_capture_at_from_a_process_that_is_not_gnome_shell() {
+    let bus = PrivateBus::spawn();
+    let called = Arc::new(AtomicBool::new(false));
+    let (my_uid, _) = this_process();
+    let trust = CallerTrust::Enforced { my_uid, my_exe_name: "knivchit".into() };
+    let proxy = enforced_proxy(&bus, "org.knivchit.App.DenyAtTest", trust, called.clone()).await;
+
+    let err = proxy.call_method("StartCaptureAt", &(1i32, 2i32)).await.unwrap_err();
+    assert!(err.to_string().contains("AccessDenied"), "{err}");
+    assert!(!called.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
 async fn show_main_dbus_method_invokes_the_callback() {
     let called = Arc::new(AtomicBool::new(false));
     let called_clone = called.clone();
     let service = AppService {
         visible: Arc::new(AtomicBool::new(false)),
-        on_start_capture: Arc::new(|| {}),
+        on_start_capture: Arc::new(|_| {}),
         on_show_main: Arc::new(move || called_clone.store(true, Ordering::SeqCst)),
         on_show_picker: Arc::new(|_| {}),
         trust: CallerTrust::AllowAny,
@@ -151,7 +195,7 @@ async fn enforced_proxy(
     let (c1, c2) = (called.clone(), called);
     let service = AppService {
         visible: Arc::new(AtomicBool::new(false)),
-        on_start_capture: Arc::new(move || c1.store(true, Ordering::SeqCst)),
+        on_start_capture: Arc::new(move |_| c1.store(true, Ordering::SeqCst)),
         on_show_main: Arc::new(move || c2.store(true, Ordering::SeqCst)),
         on_show_picker: Arc::new(|_| {}),
         trust,
@@ -229,7 +273,7 @@ async fn picker_proxy(bus: &PrivateBus, name: &str, trust: CallerTrust) -> (zbus
     let sink = tabs.clone();
     let service = AppService {
         visible: Arc::new(AtomicBool::new(false)),
-        on_start_capture: Arc::new(|| {}),
+        on_start_capture: Arc::new(|_| {}),
         on_show_main: Arc::new(|| {}),
         on_show_picker: Arc::new(move |tab| sink.lock().unwrap().push(tab)),
         trust,
