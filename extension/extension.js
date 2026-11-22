@@ -13,6 +13,7 @@ import { authorizeBusCaller, ClipboardService, requestServiceName, SERVICE_BUS_N
 import { ShortcutRecorder } from "./lib/shortcutRecorder.js";
 import { isModifierKeysym, parseAccelerator, ShortcutManager } from "./lib/shortcuts.js";
 import { readSystemBindings } from "./lib/systemBindings.js";
+import { pickMonitorIndex } from "./lib/monitorPick.js";
 import { placePicker } from "./lib/pickerPlacement.js";
 import { isCaptureOverlayTitle, isMainWindowTitle, isOwnedByApp, isPickerWindowTitle, isPinWindowTitle } from "./lib/windowMatch.js";
 import { placeMainWindow } from "./lib/windowPlacement.js";
@@ -220,15 +221,14 @@ export default class KnivchitExtension extends Extension {
   // devuelve donde la había puesto. Por eso el movimiento se difiere a un idle.
   _placeMainWindow(win) {
     if (this._placed.has(win) || !isMainWindowTitle(win.get_title()) || !isOwnedByApp(win.get_pid(), this._appPid)) return;
-    const monitor = Main.layoutManager.primaryMonitor;
-    if (!monitor) return;
-    if (!placeMainWindow(Main.layoutManager.getWorkAreaForMonitor(monitor.index), win.get_frame_rect()))
-      return; // sin tamaño todavía: reintenta en el próximo cambio
+    const workArea = this._targetWorkArea();
+    if (!workArea || !placeMainWindow(workArea, win.get_frame_rect()))
+      return; // sin monitor o sin tamaño todavía: reintenta en el próximo cambio
     this._placed.add(win);
     // disable() debe quitar todas las fuentes del bucle principal.
     const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
       this._idleIds.delete(id);
-      this._moveMainWindow(win);
+      this._moveMainWindow(win, workArea);
       return GLib.SOURCE_REMOVE;
     });
     this._idleIds.add(id);
@@ -241,7 +241,7 @@ export default class KnivchitExtension extends Extension {
     if (Main.sessionMode.isLocked || now - this._lastPickerOpen < PICKER_COOLDOWN_MS * 1000) return;
     this._lastPickerOpen = now;
     this._pickerContext = this._capturePickerContext();
-    this._callApp("ShowPicker", [tab]);
+    this._callApp("ShowPicker", new GLib.Variant("(s)", [tab]));
   }
 
   _capturePickerContext() {
@@ -286,13 +286,24 @@ export default class KnivchitExtension extends Extension {
     this._picker?.delete(global.get_current_time());
   }
 
-  _moveMainWindow(win) {
-    const monitor = Main.layoutManager.primaryMonitor;
-    if (!monitor) return;
-    const target = placeMainWindow(
-      Main.layoutManager.getWorkAreaForMonitor(monitor.index),
-      win.get_frame_rect(),
-    );
+  // Monitor del puntero; sin él, el de la ventana con foco; sin ella, el primario.
+  _targetMonitorIndex() {
+    const [x, y] = global.get_pointer();
+    return pickMonitorIndex({
+      monitors: Main.layoutManager.monitors,
+      pointer: { x, y },
+      focusIndex: global.display.focus_window?.get_monitor() ?? null,
+      primaryIndex: Main.layoutManager.primaryIndex,
+    });
+  }
+
+  _targetWorkArea() {
+    const index = this._targetMonitorIndex();
+    return Main.layoutManager.monitors[index] ? Main.layoutManager.getWorkAreaForMonitor(index) : null;
+  }
+
+  _moveMainWindow(win, workArea) {
+    const target = placeMainWindow(workArea, win.get_frame_rect());
     if (!target) return;
     this._applyPlacement(win, target);
     if (win.get_client_type() === Meta.WindowClientType.X11) this._holdPlacement(win, target);
@@ -452,7 +463,8 @@ export default class KnivchitExtension extends Extension {
 
   _startCapture() {
     if (Main.sessionMode.isLocked) return;
-    this._callApp("StartCapture");
+    const [x, y] = global.get_pointer();
+    this._callApp("StartCaptureAt", new GLib.Variant("(ii)", [x, y]));
   }
 
   // Un reintento a los 1.5s (cubre el arranque en frío de la activación por
@@ -460,13 +472,13 @@ export default class KnivchitExtension extends Extension {
   // callback vacío tragaba cualquier error en silencio y el usuario nunca se
   // enteraba de que el atajo no hizo nada. Decisión en `decideCallAppOutcome`
   // (lib/callAppRetry.js), pura y testeada; acá solo el cableado con Gio/Main.
-  _callApp(method, args = [], attempt = 1) {
+  _callApp(method, parameters = null, attempt = 1) {
     Gio.DBus.session.call(
       "org.knivchit.App",
       "/org/knivchit/App",
       "org.knivchit.App",
       method,
-      args.length ? new GLib.Variant(`(${"s".repeat(args.length)})`, args) : null,
+      parameters,
       null,
       Gio.DBusCallFlags.NONE,
       -1,
@@ -487,7 +499,7 @@ export default class KnivchitExtension extends Extension {
           // esta vaya a quitarse sola al devolver SOURCE_REMOVE.
           const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, outcome.delayMs, () => {
             this._retryIds.delete(id);
-            this._callApp(method, args, attempt + 1);
+            this._callApp(method, parameters, attempt + 1);
             return GLib.SOURCE_REMOVE;
           });
           this._retryIds.add(id);
