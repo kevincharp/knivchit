@@ -39,14 +39,14 @@ Extensión de GNOME Shell en GJS puro. Hace solo lo que exige el compositor: reg
 
 Dos nombres en el bus de sesión; solo cambian a la vez en los dos lados:
 
-- `org.knivchit.App`, expuesto por la **app** (vía `zbus`): `StartCapture` y `ShowMain` no toman argumentos ni devuelven datos. `TogglePopup` está reservado para una función futura. La app comprueba quién llama: `ShowMain` y `StartCapture` solo atienden a procesos del mismo usuario cuyo ejecutable sea `gnome-shell` (que debe ser de root y no escribible por nadie más) o, solo para `ShowMain`, otro proceso de Knivchit; el resto de procesos de la sesión se rechaza con `org.freedesktop.DBus.Error.AccessDenied`, igual que cualquier llamante que no se pueda verificar. El ejecutable se identifica por su nombre, así que cualquier proceso del mismo usuario que se llame `knivchit` aún puede pedir a la app que muestre su ventana; no puede iniciar una captura.
+- `org.knivchit.App`, expuesto por la **app** (vía `zbus`): `StartCapture` y `ShowMain` no toman argumentos ni devuelven datos; `StartCaptureAt(x, y)` es `StartCapture` más la posición del puntero, para que la captura se abra en el monitor que lo tiene. `TogglePopup` está reservado para una función futura. La app comprueba quién llama: `ShowMain`, `StartCapture` y `StartCaptureAt` solo atienden a procesos del mismo usuario cuyo ejecutable sea `gnome-shell` (que debe ser de root y no escribible por nadie más) o, solo para `ShowMain`, otro proceso de Knivchit; el resto de procesos de la sesión se rechaza con `org.freedesktop.DBus.Error.AccessDenied`, igual que cualquier llamante que no se pueda verificar. El ejecutable se identifica por su nombre, así que cualquier proceso del mismo usuario que se llame `knivchit` aún puede pedir a la app que muestre su ventana; no puede iniciar una captura.
 - `org.knivchit.ClipboardService`, expuesto por la **extensión**: gestión de atajos (`GetShortcuts`, `SetShortcut`, `CheckConflicts`, `RecordShortcut`). Solo atiende a la app (mismo UID y PID que el dueño de `org.knivchit.App`); cualquier otro recibe `AccessDenied`. Se rechazan aceleradores reservados o inválidos (como `Alt+F4` o `Super+L`). `RecordShortcut` captura el teclado solo durante la grabación, siempre lo libera y se niega a actuar con la sesión bloqueada.
 
 El bus de sesión **no es confidencial** frente a otros procesos del mismo usuario, así que nada sensible (contenido del portapapeles, texto a insertar) viaja por él: usa un `socketpair` privado cuyo descriptor se pasa por D-Bus. Los tests de este contrato corren en un bus **privado** (`dbus-run-session`), nunca en el de sesión real. Cambiar una firma exige tocar los dos lados en el mismo commit.
 
 ## Camino de una captura
 
-1. El usuario pulsa su atajo → la extensión llama a `StartCapture` en la app (o pulsa el botón de la ventana principal).
+1. El usuario pulsa su atajo → la extensión llama a `StartCaptureAt` en la app con la posición del puntero (o pulsa el botón de la ventana principal).
 2. La app oculta su ventana y pide la pantalla completa al portal de XDG (sin selector nativo).
 3. Abre el overlay a pantalla completa sobre esa foto congelada.
 4. El usuario dibuja la selección, la mueve o redimensiona y anota con la barra de herramientas.

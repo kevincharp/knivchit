@@ -9,7 +9,7 @@ interfaz propia ni lógica de negocio; eso es trabajo de `../app/`. Visión de c
 ## Qué hace
 
 - **Atajo global de captura.** Liga el atajo que el usuario elige en los Ajustes de la app y,
-  al pulsarlo, llama a `org.knivchit.App.StartCapture` por D-Bus. **No hay ningún atajo por
+  al pulsarlo, llama a `org.knivchit.App.StartCaptureAt` por D-Bus, con la posición del puntero. **No hay ningún atajo por
   defecto**: el esquema viene vacío. Si la app no responde, reintenta una vez y avisa con una
   notificación discreta. Se liga solo en uso normal y vista general (no en la pantalla de
   bloqueo) y no actúa con la sesión bloqueada.
@@ -45,7 +45,8 @@ cambian a la vez en los dos lados.
 
 | Interfaz | Método | Firma | Para qué |
 |---|---|---|---|
-| `org.knivchit.App` | `StartCapture` | `()` | Inicia una captura (la llama la extensión al pulsar el atajo). |
+| `org.knivchit.App` | `StartCapture` | `()` | Inicia una captura sin saber dónde está el puntero (compatibilidad con extensiones antiguas). |
+| `org.knivchit.App` | `StartCaptureAt` | `(ii)` | Inicia una captura en el monitor bajo el puntero (x, y lógicos de Mutter); la llama la extensión al pulsar el atajo. |
 | `org.knivchit.App` | `ShowMain` | `()` | Muestra la ventana principal (la llama el icono de la barra). |
 | `org.knivchit.ClipboardService` | `GetShortcuts` | `() → a{ss}` | Acción → acelerador GTK (`""` si no hay). Acciones: `capture` (disponible), `emoji` (disponible) y `clipboard` (reservada). |
 | | `SetShortcut` | `(s accion, s accel) → (b ok, s error)` | Valida y guarda; `accel` vacío quita el atajo. Un error de validación es `(false, motivo)`, no un error D-Bus. Rechaza aceleradores sin modificador y los reservados (Ctrl+tecla, Alt+tecla de menú, Alt+F4, Alt+Tab, Super+L, Ctrl+Alt+Supr). |

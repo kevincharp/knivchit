@@ -38,14 +38,14 @@ A GNOME Shell extension in plain GJS. It does only what the compositor requires:
 
 Two names on the session bus; they only change together on both sides:
 
-- `org.knivchit.App`, exposed by the **app** (via `zbus`): `StartCapture` and `ShowMain` take no arguments and return nothing. `TogglePopup` is reserved for a future feature. The app checks who is calling: `ShowMain` and `StartCapture` accept only callers of the same user whose executable is `gnome-shell` (which must be owned by root and not writable by anyone else) or, for `ShowMain` only, another Knivchit process; other session processes are refused with `org.freedesktop.DBus.Error.AccessDenied`, as is any caller that cannot be verified. The executable is identified by name, so any process of the same user that is called `knivchit` can still ask the app to show its window; it cannot start a capture.
+- `org.knivchit.App`, exposed by the **app** (via `zbus`): `StartCapture` and `ShowMain` take no arguments and return nothing; `StartCaptureAt(x, y)` is `StartCapture` plus the pointer position, so the capture opens on the monitor under it. `TogglePopup` is reserved for a future feature. The app checks who is calling: `ShowMain`, `StartCapture` and `StartCaptureAt` accept only callers of the same user whose executable is `gnome-shell` (which must be owned by root and not writable by anyone else) or, for `ShowMain` only, another Knivchit process; other session processes are refused with `org.freedesktop.DBus.Error.AccessDenied`, as is any caller that cannot be verified. The executable is identified by name, so any process of the same user that is called `knivchit` can still ask the app to show its window; it cannot start a capture.
 - `org.knivchit.ClipboardService`, exposed by the **extension**: shortcut management (`GetShortcuts`, `SetShortcut`, `CheckConflicts`, `RecordShortcut`). It serves only the app (same UID and PID as the owner of `org.knivchit.App`); anyone else gets `AccessDenied`. Reserved or invalid accelerators (such as `Alt+F4` or `Super+L`) are rejected. `RecordShortcut` grabs the keyboard only for the recording, always releases it, and refuses to run with the session locked.
 
 The session bus is **not confidential** against other processes of the same user, so anything sensitive (clipboard contents, text to insert) never travels over it: it uses a private socketpair whose descriptor is passed over D-Bus. Tests that exercise this contract run on a **private** bus (`dbus-run-session`), never the real session bus. Changing a signature means touching both sides in the same commit.
 
 ## Anatomy of a capture
 
-1. The user presses their shortcut → the extension calls `StartCapture` on the app (or they click the main window's button).
+1. The user presses their shortcut → the extension calls `StartCaptureAt` on the app with the pointer position (or they click the main window's button).
 2. The app hides its window and asks the XDG portal for the full screen (no native picker).
 3. It opens the full-screen overlay over that frozen photo.
 4. The user draws the selection, moves or resizes it, and annotates from the toolbar.
