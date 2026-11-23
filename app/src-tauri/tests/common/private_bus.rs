@@ -72,6 +72,11 @@ impl PrivateBus {
         Self { address, daemon }
     }
 
+    /// Builder de conexión apuntado a este bus (para probar código que arma su propia conexión).
+    pub fn builder(&self) -> zbus::connection::Builder<'static> {
+        zbus::connection::Builder::address(self.address.as_str()).expect("dirección de bus privada inválida")
+    }
+
     /// Abre una conexión nueva contra este bus privado. Nunca toca
     /// `DBUS_SESSION_BUS_ADDRESS`: la dirección se pasa explícita.
     pub async fn connect(&self) -> zbus::Connection {

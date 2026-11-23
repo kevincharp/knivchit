@@ -238,7 +238,18 @@ impl AppService {
 /// Es el punto de entrada que llama `lib.rs::run()`; corre indefinidamente
 /// porque soltar la conexión liberaría el nombre.
 pub async fn serve_app(service: AppService) -> zbus::Result<()> {
-    let _connection = zbus::connection::Builder::session()?
+    serve_app_on(zbus::connection::Builder::session()?, service).await
+}
+
+/// `serve_app` sobre un builder dado (los tests lo apuntan a un bus privado).
+/// zbus pide por defecto `AllowReplacement | ReplaceExisting | DoNotQueue`: se apagan las dos
+/// primeras para no quitarle el nombre a otro dueño ni dejar que otro se lo quite a la app.
+/// Con `DoNotQueue` (siempre activo), si el nombre está ocupado `build()` falla con `NameTaken`
+/// y la app no queda en cola para heredarlo.
+pub async fn serve_app_on(builder: zbus::connection::Builder<'_>, service: AppService) -> zbus::Result<()> {
+    let _connection = builder
+        .allow_name_replacements(false)
+        .replace_existing_names(false)
         .name("org.knivchit.App")?
         .serve_at("/org/knivchit/App", service)?
         .build()

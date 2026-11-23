@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use common::private_bus::PrivateBus;
 use knivchit_lib::dbus::{AppService, CallerTrust};
+use zbus::fdo::RequestNameFlags;
 
 #[tokio::test]
 async fn toggle_popup_flips_visibility_state() {
@@ -321,4 +322,93 @@ async fn enforced_denies_show_picker_from_a_process_that_is_not_gnome_shell() {
     let err = proxy.call_method("ShowPicker", &("emoji",)).await.unwrap_err();
     assert!(err.to_string().contains("AccessDenied"), "{err}");
     assert!(tabs.lock().unwrap().is_empty());
+}
+
+fn allow_any_service() -> AppService {
+    AppService {
+        visible: Arc::new(AtomicBool::new(false)),
+        on_start_capture: Arc::new(|_| {}),
+        on_show_main: Arc::new(|| {}),
+        on_show_picker: Arc::new(|_| {}),
+        trust: CallerTrust::AllowAny,
+    }
+}
+
+#[tokio::test]
+async fn serve_app_fails_when_a_stranger_owns_the_name_and_never_queues() {
+    let bus = PrivateBus::spawn();
+    let stranger = bus.connect().await;
+    stranger.request_name("org.knivchit.App").await.unwrap();
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        knivchit_lib::dbus::serve_app_on(bus.builder(), allow_any_service()),
+    )
+    .await
+    .expect("serve_app_on debe fallar al instante, no esperar en cola");
+    assert!(
+        matches!(result, Err(zbus::Error::NameTaken)),
+        "con el nombre ocupado serve_app_on debe devolver NameTaken, dio {result:?}"
+    );
+
+    // Si hubiera quedado en cola, heredaría el nombre cuando el extraño muere.
+    stranger.graceful_shutdown().await;
+    let observer = bus.connect().await;
+    let dbus = zbus::fdo::DBusProxy::new(&observer).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let has_owner = dbus
+        .name_has_owner("org.knivchit.App".try_into().unwrap())
+        .await
+        .unwrap();
+    assert!(!has_owner, "el nombre debe quedar libre: la app no hereda de la cola");
+}
+
+// El defecto de zbus permite reemplazar y reemplazarse: la app no debe hacer ninguna de las dos cosas.
+#[tokio::test]
+async fn serve_app_does_not_take_the_name_from_an_owner_that_allows_replacement() {
+    let bus = PrivateBus::spawn();
+    let stranger = bus.connect().await;
+    stranger
+        .request_name_with_flags("org.knivchit.App", RequestNameFlags::AllowReplacement | RequestNameFlags::DoNotQueue)
+        .await
+        .unwrap();
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        knivchit_lib::dbus::serve_app_on(bus.builder(), allow_any_service()),
+    )
+    .await
+    .expect("serve_app_on debe fallar al instante");
+    assert!(matches!(result, Err(zbus::Error::NameTaken)), "dio {result:?}");
+
+    let dbus = zbus::fdo::DBusProxy::new(&stranger).await.unwrap();
+    let owner = dbus.get_name_owner("org.knivchit.App".try_into().unwrap()).await.unwrap();
+    assert_eq!(owner.as_str(), stranger.unique_name().unwrap().as_str(), "el dueño sigue siendo el extraño");
+}
+
+#[tokio::test]
+async fn a_stranger_cannot_replace_the_app_as_owner_of_the_name() {
+    let bus = PrivateBus::spawn();
+    let app_builder = bus.builder();
+    tokio::spawn(knivchit_lib::dbus::serve_app_on(app_builder, allow_any_service()));
+
+    let stranger = bus.connect().await;
+    let dbus = zbus::fdo::DBusProxy::new(&stranger).await.unwrap();
+    let name: zbus::names::BusName = "org.knivchit.App".try_into().unwrap();
+    let mut app_owner = None;
+    for _ in 0..50 {
+        if let Ok(owner) = dbus.get_name_owner(name.clone()).await {
+            app_owner = Some(owner);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let app_owner = app_owner.expect("la app debe llegar a poseer el nombre");
+
+    let attempt = stranger
+        .request_name_with_flags("org.knivchit.App", RequestNameFlags::ReplaceExisting | RequestNameFlags::DoNotQueue)
+        .await;
+    assert!(attempt.is_err(), "un extraño con ReplaceExisting no debe poder tomar el nombre: {attempt:?}");
+    let owner = dbus.get_name_owner(name).await.unwrap();
+    assert_eq!(owner, app_owner, "el dueño sigue siendo la app");
 }

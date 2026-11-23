@@ -275,8 +275,16 @@ pub fn run() {
                     on_show_picker,
                     trust: dbus::CallerTrust::enforced_for_this_process(),
                 };
-                if let Err(e) = dbus::serve_app(service).await {
-                    eprintln!("knivchit: no se pudo inicializar D-Bus: {e}");
+                match dbus::serve_app(service).await {
+                    // Carrera con otro arranque o con un extraño que reclamó el nombre justo
+                    // después de la comprobación inicial: sin el nombre la extensión no
+                    // reconocería a esta app.
+                    Err(zbus::Error::NameTaken) => {
+                        eprintln!("knivchit: otro proceso ocupa org.knivchit.App en el bus; se cierra");
+                        app_handle.exit(1);
+                    }
+                    Err(e) => eprintln!("knivchit: no se pudo inicializar D-Bus: {e}"),
+                    Ok(()) => {}
                 }
             });
 
