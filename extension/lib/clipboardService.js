@@ -1,5 +1,6 @@
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
+import { isAppExecutable } from "./appExecutable.js";
 import { APP_BUS_NAME, authorizeCaller } from "./callerAuth.js";
 
 // Lógica pura del servicio D-Bus de la extensión (atajos de teclado e icono
@@ -208,10 +209,23 @@ export function requestServiceName(connection, onResult) {
   );
 }
 
+// Destino del enlace /proc/<pid>/exe, o null si no se puede leer (falla cerrado).
+function readProcessExecutable(pid) {
+  try {
+    return Gio.File.new_for_path(`/proc/${pid}/exe`)
+      .query_info("standard::symlink-target", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null)
+      .get_symlink_target();
+  } catch {
+    return null;
+  }
+}
+
 // Vigila quién es el dueño de org.knivchit.App y llama a `onChange(pid)` con el PID de su proceso
 // (o null cuando la app no está en el bus). Sirve para comprobar que una ventana titulada
-// «Knivchit» es de verdad de la app. Devuelve la función que deja de vigilar.
-export function watchAppProcess(connection, onChange) {
+// «Knivchit» es de verdad de la app. Si el ejecutable de ese proceso no es `knivchit` (o no se
+// puede leer: otro namespace de PID, proceso ya muerto) cuenta como «la app no está».
+// Devuelve la función que deja de vigilar.
+export function watchAppProcess(connection, onChange, exeOf = readProcessExecutable) {
   let current = null;
   const set = (pid) => {
     if (pid !== current) {
@@ -230,7 +244,8 @@ export function watchAppProcess(connection, onChange) {
         (c, res) => {
           try {
             const [info] = c.call_finish(res).deepUnpack();
-            set(info.ProcessID?.deepUnpack() ?? null);
+            const pid = info.ProcessID?.deepUnpack() ?? null;
+            set(pid !== null && isAppExecutable(exeOf(pid)) ? pid : null);
           } catch {
             set(null);
           }
