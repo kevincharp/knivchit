@@ -78,13 +78,19 @@ for (const [name, text] of rejected) {
   }
 }
 
-// Tope de 32 bytes: 5 emoji de 4 B unidos por 4 ZWJ de 3 B son exactamente 32 B y pasan;
-// con un selector de variación más (35 B) se rechazan.
-const joined = Array(5).fill("👨").join("\u200D");
+// Tope de 36 bytes: 1 B de holgura sobre la pareja con dos tonos (35 B), la secuencia estándar más larga.
 const bytes = (text) => new TextEncoder().encode(text).length;
-if (bytes(joined) !== 32 || checkInsertable(joined).ok !== true) failures.push("32 B exactos deberían pasar");
-const over = `${joined}\uFE0F`;
-if (bytes(over) !== 35 || checkInsertable(over).ok !== false) failures.push("35 B deberían rechazarse");
+const couple = "👩🏿‍❤️‍💋‍👨🏻";
+if (bytes(couple) !== 35 || checkInsertable(couple).ok !== true) failures.push("la pareja con dos tonos (35 B) debería pasar");
+// 3 emoji de 4 B y 2 de 6 B (❤️) unidos por 4 ZWJ de 3 B son exactamente 36 B.
+const exact = ["👨", "❤️", "👨", "❤️", "👨"].join("\u200D");
+if (bytes(exact) !== 36 || checkInsertable(exact).ok !== true) failures.push("36 B exactos deberían pasar");
+// Un byte más que el tope (37 B: un emoji y tres pulgares con tono, unidos por ZWJ) ya no pasa.
+const justOver = ["👨", "👍🏽", "👍🏽", "👍🏽"].join("\u200D");
+if (bytes(justOver) !== 37 || checkInsertable(justOver).ok !== false) failures.push("37 B deberían rechazarse");
+// 6 emoji de 4 B unidos por 5 ZWJ pesan 39 B: pasan el patrón pero no el tope.
+const over = Array(6).fill("👨").join("\u200D");
+if (bytes(over) !== 39 || checkInsertable(over).ok !== false) failures.push("39 B deberían rechazarse");
 
 if (failures.length > 0) {
   for (const f of failures) printerr(`FAIL: ${f}`);

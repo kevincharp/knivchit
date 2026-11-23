@@ -1,7 +1,7 @@
 // Filtro del texto que la extensión acepta insertar en la primera entrega: una sola
 // secuencia de emoji. Lo demás se rechaza aunque venga del canal autenticado.
 // Función pura (sin gi://Shell ni gi://Meta).
-const MAX_BYTES = 32;
+const MAX_BYTES = 36;
 
 // Un emoji es de presentación gráfica por defecto, o un símbolo de texto con selector de
 // variación (FE0F); un símbolo de texto suelto (©, ™, ↔) no lo es. Los dígitos, # y *
