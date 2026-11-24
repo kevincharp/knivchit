@@ -412,3 +412,73 @@ async fn a_stranger_cannot_replace_the_app_as_owner_of_the_name() {
     let owner = dbus.get_name_owner(name).await.unwrap();
     assert_eq!(owner, app_owner, "el dueño sigue siendo la app");
 }
+
+// Impostor primero (#47): la segunda instancia solo le pide ShowMain al dueño de
+// `org.knivchit.App` si es un proceso de Knivchit del mismo usuario.
+#[tokio::test]
+async fn name_owner_is_trusted_only_when_it_is_a_knivchit_process() {
+    use knivchit_lib::dbus::app_name_owner_is_trusted;
+    use std::os::unix::fs::MetadataExt;
+
+    let bus = PrivateBus::spawn();
+    let probe = bus.connect().await;
+    let my_uid = std::fs::metadata("/proc/self").unwrap().uid();
+    let stranger_trust = CallerTrust::Enforced { my_uid, my_exe_name: "knivchit".into() };
+    let own_exe_trust = CallerTrust::Enforced {
+        my_uid,
+        my_exe_name: std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_string(),
+    };
+
+    assert!(!app_name_owner_is_trusted(&probe, &stranger_trust).await, "sin dueño");
+
+    // Este proceso de test es el dueño: su ejecutable no se llama `knivchit`.
+    let owner = bus.connect().await;
+    owner.request_name("org.knivchit.App").await.unwrap();
+    assert!(!app_name_owner_is_trusted(&probe, &stranger_trust).await, "dueño con otro ejecutable");
+    assert!(app_name_owner_is_trusted(&probe, &own_exe_trust).await, "dueño con el ejecutable propio");
+    let other_user = CallerTrust::Enforced { my_uid: my_uid + 1, my_exe_name: "knivchit".into() };
+    assert!(!app_name_owner_is_trusted(&probe, &other_user).await, "dueño de otro usuario");
+}
+
+#[tokio::test]
+async fn stranger_warning_goes_out_as_a_desktop_notification() {
+    use knivchit_lib::dbus::notify_stranger_owns_name;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    struct FakeNotifications(Arc<Mutex<Vec<(String, String)>>>);
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl FakeNotifications {
+        #[allow(clippy::too_many_arguments)]
+        fn notify(
+            &self,
+            app_name: String,
+            _replaces_id: u32,
+            _icon: String,
+            summary: String,
+            _body: String,
+            _actions: Vec<String>,
+            _hints: HashMap<String, zbus::zvariant::OwnedValue>,
+            _timeout: i32,
+        ) -> u32 {
+            self.0.lock().unwrap().push((app_name, summary));
+            1
+        }
+    }
+
+    let bus = PrivateBus::spawn();
+    let client = bus.connect().await;
+    // Sin servicio de notificaciones no hay pánico: queda el aviso por stderr.
+    notify_stranger_owns_name(&client).await;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = bus.connect().await;
+    server
+        .object_server()
+        .at("/org/freedesktop/Notifications", FakeNotifications(seen.clone()))
+        .await
+        .unwrap();
+    server.request_name("org.freedesktop.Notifications").await.unwrap();
+    notify_stranger_owns_name(&client).await;
+    assert_eq!(*seen.lock().unwrap(), [("Knivchit".to_string(), "Knivchit no pudo iniciar".to_string())]);
+}

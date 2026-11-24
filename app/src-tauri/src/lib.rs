@@ -91,28 +91,45 @@ enum StartupAction {
     ShowExistingAndExit,
     /// Hay instancia y se lanzó con `--hidden`: no hay nada que mostrar.
     ExitSilently,
+    /// Un proceso que no es Knivchit ocupa el nombre: avisar y salir con error.
+    RefuseStranger,
 }
 
-fn decide_startup(owner_exists: bool, options: LaunchOptions) -> StartupAction {
-    match (owner_exists, options.hidden) {
-        (false, _) => StartupAction::Run,
-        (true, false) => StartupAction::ShowExistingAndExit,
-        (true, true) => StartupAction::ExitSilently,
+/// Quién tiene `org.knivchit.App` al arrancar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameOwner {
+    Free,
+    Knivchit,
+    Stranger,
+}
+
+fn decide_startup(owner: NameOwner, options: LaunchOptions) -> StartupAction {
+    match (owner, options.hidden) {
+        (NameOwner::Free, _) => StartupAction::Run,
+        (NameOwner::Stranger, _) => StartupAction::RefuseStranger,
+        (NameOwner::Knivchit, false) => StartupAction::ShowExistingAndExit,
+        (NameOwner::Knivchit, true) => StartupAction::ExitSilently,
     }
 }
 
 /// Instancia única sin dependencia nueva: consulta por D-Bus si
 /// `org.knivchit.App` tiene dueño y, si lo tiene y hace falta, llama a su
-/// `ShowMain`. Devuelve `true` si este proceso debe salir (con código 0). Ante
+/// `ShowMain`. Devuelve el código con el que este proceso debe salir (1 si el dueño no es Knivchit). Ante
 /// cualquier fallo de D-Bus arranca normal, como antes de existir esto.
-fn forward_to_running_instance(options: LaunchOptions) -> bool {
-    async fn query_owner() -> zbus::Result<(zbus::Connection, bool)> {
+fn forward_to_running_instance(options: LaunchOptions) -> Option<i32> {
+    async fn query_owner() -> zbus::Result<(zbus::Connection, NameOwner)> {
         let connection = zbus::Connection::session().await?;
         let proxy = zbus::fdo::DBusProxy::new(&connection).await?;
         let name = zbus::names::BusName::try_from("org.knivchit.App")
             .expect("nombre de bus válido, fijo en el código");
-        let owned = proxy.name_has_owner(name).await?;
-        Ok((connection, owned))
+        let owner = if !proxy.name_has_owner(name).await? {
+            NameOwner::Free
+        } else if dbus::app_name_owner_is_trusted(&connection, &dbus::CallerTrust::enforced_for_this_process()).await {
+            NameOwner::Knivchit
+        } else {
+            NameOwner::Stranger
+        };
+        Ok((connection, owner))
     }
     async fn show_main(connection: &zbus::Connection) -> zbus::Result<()> {
         connection
@@ -126,19 +143,22 @@ fn forward_to_running_instance(options: LaunchOptions) -> bool {
             .await?;
         Ok(())
     }
-
-    let Ok((connection, owned)) = tauri::async_runtime::block_on(query_owner()) else {
-        return false;
+    let Ok((connection, owner)) = tauri::async_runtime::block_on(query_owner()) else {
+        return None;
     };
-    match decide_startup(owned, options) {
-        StartupAction::Run => false,
-        StartupAction::ExitSilently => true,
+    match decide_startup(owner, options) {
+        StartupAction::Run => None,
+        StartupAction::ExitSilently => Some(0),
+        StartupAction::RefuseStranger => {
+            tauri::async_runtime::block_on(dbus::notify_stranger_owns_name(&connection));
+            Some(1)
+        }
         StartupAction::ShowExistingAndExit => {
             match tauri::async_runtime::block_on(show_main(&connection)) {
-                Ok(()) => true,
+                Ok(()) => Some(0),
                 Err(e) => {
                     eprintln!("knivchit: la instancia existente no respondió a ShowMain: {e}");
-                    false
+                    None
                 }
             }
         }
@@ -148,8 +168,8 @@ fn forward_to_running_instance(options: LaunchOptions) -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let options = parse_launch_options(std::env::args());
-    if forward_to_running_instance(options) {
-        return;
+    if let Some(code) = forward_to_running_instance(options) {
+        std::process::exit(code);
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -375,10 +395,17 @@ mod tests {
     fn startup_forwards_to_a_running_instance_only_when_one_exists() {
         let shown = LaunchOptions { hidden: false };
         let hidden = LaunchOptions { hidden: true };
-        assert_eq!(decide_startup(false, shown), StartupAction::Run);
-        assert_eq!(decide_startup(false, hidden), StartupAction::Run);
-        assert_eq!(decide_startup(true, shown), StartupAction::ShowExistingAndExit);
-        assert_eq!(decide_startup(true, hidden), StartupAction::ExitSilently);
+        assert_eq!(decide_startup(NameOwner::Free, shown), StartupAction::Run);
+        assert_eq!(decide_startup(NameOwner::Free, hidden), StartupAction::Run);
+        assert_eq!(decide_startup(NameOwner::Knivchit, shown), StartupAction::ShowExistingAndExit);
+        assert_eq!(decide_startup(NameOwner::Knivchit, hidden), StartupAction::ExitSilently);
+    }
+
+    #[test]
+    fn startup_refuses_when_the_name_owner_is_not_knivchit() {
+        for hidden in [false, true] {
+            assert_eq!(decide_startup(NameOwner::Stranger, LaunchOptions { hidden }), StartupAction::RefuseStranger);
+        }
     }
 
     // LIMITACIÓN: `tauri::test::mock_context` siempre arma una `Config` con

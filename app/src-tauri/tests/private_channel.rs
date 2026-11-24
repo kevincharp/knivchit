@@ -1,0 +1,112 @@
+//! Canal privado con la extensión: marco del mensaje y entrega del descriptor por D-Bus contra una
+//! extensión FALSA en un bus privado (`PrivateBus`, nunca el bus real).
+
+mod common;
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+
+use zbus::{fdo, interface, zvariant::OwnedFd};
+
+use common::private_bus::PrivateBus;
+use knivchit_lib::dbus::channel::{attach_channel, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES};
+
+fn header(len: u32) -> Vec<u8> {
+    len.to_be_bytes().to_vec()
+}
+
+#[test]
+fn frame_is_a_big_endian_length_plus_utf8_body() {
+    assert_eq!(encode_frame("hola").unwrap(), [0, 0, 0, 4, b'h', b'o', b'l', b'a']);
+    assert_eq!(encode_frame("é").unwrap(), [0, 0, 0, 2, 0xc3, 0xa9], "la longitud cuenta bytes");
+    assert_eq!(MAX_MESSAGE_BYTES, 4096);
+}
+
+#[test]
+fn frames_round_trip_including_the_exact_limit_and_split_reads() {
+    let full = "a".repeat(MAX_MESSAGE_BYTES);
+    assert_eq!(FrameDecoder::default().push(&encode_frame("😀 ñ").unwrap()).unwrap(), ["😀 ñ"]);
+    assert_eq!(FrameDecoder::default().push(&encode_frame(&full).unwrap()).unwrap(), [full]);
+
+    let mut decoder = FrameDecoder::default();
+    let both = [encode_frame("uno").unwrap(), encode_frame("dos").unwrap()].concat();
+    assert_eq!(decoder.push(&both).unwrap(), ["uno", "dos"]);
+    let mut out = Vec::new();
+    for byte in encode_frame("fragmentado").unwrap() {
+        out.extend(decoder.push(&[byte]).unwrap());
+    }
+    assert_eq!(out, ["fragmentado"]);
+}
+
+#[test]
+fn malformed_frames_are_rejected() {
+    let reject = |bytes: &[u8]| FrameDecoder::default().push(bytes);
+    assert_eq!(reject(&header(0)), Err(FrameError::BadLength));
+    assert_eq!(reject(&header(MAX_MESSAGE_BYTES as u32 + 1)), Err(FrameError::BadLength), "sin esperar el cuerpo");
+    assert_eq!(reject(&header(u32::MAX)), Err(FrameError::BadLength));
+    assert_eq!(reject(&[header(2), vec![0xff, 0xfe]].concat()), Err(FrameError::NotUtf8));
+    assert_eq!(encode_frame(""), Err(FrameError::BadLength));
+    assert_eq!(encode_frame(&"a".repeat(MAX_MESSAGE_BYTES + 1)), Err(FrameError::BadLength));
+}
+
+struct FakeExtension {
+    received: Arc<Mutex<Option<UnixStream>>>,
+    deny: bool,
+}
+
+#[interface(name = "org.knivchit.ClipboardService")]
+impl FakeExtension {
+    fn attach_channel(&self, fd: OwnedFd) -> fdo::Result<()> {
+        if self.deny {
+            return Err(fdo::Error::AccessDenied("no es la app".into()));
+        }
+        let owned: std::os::fd::OwnedFd = fd.into();
+        *self.received.lock().unwrap() = Some(UnixStream::from(owned));
+        Ok(())
+    }
+}
+
+async fn start_fake(bus: &PrivateBus, deny: bool) -> (zbus::Connection, Arc<Mutex<Option<UnixStream>>>) {
+    let received = Arc::new(Mutex::new(None));
+    let connection = bus.connect().await;
+    connection
+        .object_server()
+        .at("/org/knivchit/ClipboardService", FakeExtension { received: received.clone(), deny })
+        .await
+        .unwrap();
+    connection.request_name("org.knivchit.ClipboardService").await.unwrap();
+    (connection, received)
+}
+
+#[tokio::test]
+async fn the_other_end_of_the_socketpair_reaches_the_extension_and_carries_messages() {
+    let bus = PrivateBus::spawn();
+    let (_extension, received) = start_fake(&bus, false).await;
+    let client = bus.connect().await;
+
+    let mut app_end = attach_channel(&client).await.unwrap();
+    let mut extension_end = received.lock().unwrap().take().expect("la extensión recibió el descriptor");
+
+    app_end.write_all(&encode_frame("texto 😀").unwrap()).unwrap();
+    let mut buf = [0u8; 64];
+    let n = extension_end.read(&mut buf).unwrap();
+    assert_eq!(FrameDecoder::default().push(&buf[..n]).unwrap(), ["texto 😀"]);
+}
+
+#[tokio::test]
+async fn a_denied_attach_returns_the_error_and_leaves_no_channel() {
+    let bus = PrivateBus::spawn();
+    let (_extension, received) = start_fake(&bus, true).await;
+    let client = bus.connect().await;
+
+    assert!(attach_channel(&client).await.is_err());
+    assert!(received.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn without_the_extension_attach_fails() {
+    let bus = PrivateBus::spawn();
+    let client = bus.connect().await;
+    assert!(attach_channel(&client).await.is_err());
+}

@@ -1,3 +1,5 @@
+pub mod channel;
+
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -123,18 +125,48 @@ pub fn exe_name_of(path: &std::path::Path) -> Option<String> {
 /// del ejecutable sale de `/proc/<pid>/exe` (falla entre namespaces de PID,
 /// p. ej. Flatpak: entonces se deniega).
 async fn peer_info(connection: &Connection, header: &Header<'_>) -> Option<PeerInfo> {
-    let sender = header.sender()?.clone();
+    peer_info_of(connection, zbus::names::BusName::Unique(header.sender()?.clone())).await
+}
+
+async fn peer_info_of(connection: &Connection, peer: zbus::names::BusName<'_>) -> Option<PeerInfo> {
     let proxy = fdo::DBusProxy::new(connection).await.ok()?;
-    let creds = proxy
-        .get_connection_credentials(zbus::names::BusName::Unique(sender))
-        .await
-        .ok()?;
+    let creds = proxy.get_connection_credentials(peer).await.ok()?;
     let pid = creds.process_id();
     let exe_name = pid
         .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
         .and_then(|p| exe_name_of(&p));
     let exe_root_owned = pid.is_some_and(exe_is_root_owned);
     Some(PeerInfo { uid: creds.unix_user_id(), exe_name, exe_root_owned })
+}
+
+/// ¿El dueño actual de `org.knivchit.App` es un proceso de Knivchit del mismo usuario? Lo usa una
+/// segunda instancia antes de pedirle `ShowMain`: si un impostor llegó primero, no se le habla.
+pub async fn app_name_owner_is_trusted(connection: &Connection, trust: &CallerTrust) -> bool {
+    let own_binary = Callers { shell: false, own_binary: true };
+    match peer_info_of(connection, "org.knivchit.App".try_into().expect("nombre de bus válido")).await {
+        Some(peer) => trust.allows(&peer, own_binary),
+        None => false,
+    }
+}
+
+/// Avisa por una notificación de escritorio de que otro programa ocupa `org.knivchit.App`. Texto
+/// fijo, sin datos del usuario; si el servicio de notificaciones falla, queda en stderr.
+pub async fn notify_stranger_owns_name(connection: &Connection) {
+    const MESSAGE: &str =
+        "Otro programa ocupa el nombre de Knivchit en el escritorio. Ciérralo y vuelve a abrir Knivchit.";
+    let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> = std::collections::HashMap::new();
+    let sent = connection
+        .call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &("Knivchit", 0u32, "", "Knivchit no pudo iniciar", MESSAGE, Vec::<&str>::new(), hints, -1i32),
+        )
+        .await;
+    if sent.is_err() {
+        eprintln!("knivchit: {MESSAGE}");
+    }
 }
 
 async fn authorize(
