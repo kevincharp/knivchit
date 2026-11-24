@@ -54,12 +54,13 @@ cambian a la vez en los dos lados.
 | | `RecordShortcut` | `() → (s accel, s status)` | Graba UNA combinación (`ok`, `cancelled`, `timeout`, `invalid`, `busy`, `unavailable`); respuesta asíncrona de hasta 12 s; exige la ventana «Knivchit» enfocada y espera 750 ms entre grabaciones. |
 | | `GetPanelIcon` | `() → b` | ¿Está activado el icono de la barra? |
 | | `SetPanelIcon` | `(b) → (b ok, s error)` | Activa o desactiva el icono, en vivo y persistente. |
+| | `AttachChannel` | `(h fd)` | La app entrega un extremo de un `socketpair` (el descriptor va en la lista de fds del mensaje). Texto y órdenes viajan por ese fd, no por el bus: marco de 4 bytes big-endian + UTF-8, máx. 4 KiB; un marco inválido o EOF cierra el canal. Un adjunto nuevo reemplaza al anterior. |
 
 **Quién puede llamar.** Los métodos de la extensión solo los atiende la aplicación: el proceso
 que posee `org.knivchit.App` (mismo usuario y mismo proceso, comprobado con
 `GetNameOwner` + `GetConnectionCredentials`; la app llama desde otra conexión suya, por eso se
 compara el proceso y no el nombre único). Cualquier otro proceso recibe
-`org.freedesktop.DBus.Error.AccessDenied`, y también si la app no está en marcha.
+`org.freedesktop.DBus.Error.AccessDenied`, y también si la app no está en marcha o si el ejecutable del dueño del nombre no es `knivchit` (se comprueba en cada llamada).
 
 ## Privacidad: el grab del teclado
 
