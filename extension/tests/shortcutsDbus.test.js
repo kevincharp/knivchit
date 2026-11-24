@@ -57,7 +57,7 @@ const panelIcon = new PanelIconController({
   appRunning: true, // el servicio solo atiende a la app, que por definición está en marcha
 });
 panelIcon.start();
-const service = new ClipboardService({ shortcuts, recorder, panelIcon, authorize: authorizeBusCaller(connection) });
+const service = new ClipboardService({ shortcuts, recorder, panelIcon, authorize: authorizeBusCaller(connection, () => "/tmp/.mount_x/usr/bin/knivchit") });
 service.export(connection, "/org/knivchit/ClipboardService");
 
 // La llamada va por una segunda conexión: ida y vuelta real por el bus.

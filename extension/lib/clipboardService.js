@@ -2,6 +2,7 @@ import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import { isAppExecutable } from "./appExecutable.js";
 import { APP_BUS_NAME, authorizeCaller } from "./callerAuth.js";
+import { PrivateChannel } from "./privateChannel.js";
 
 // Lógica pura del servicio D-Bus de la extensión (atajos de teclado e icono
 // de la barra). NUNCA importa gi://Shell, gi://Meta
@@ -32,6 +33,9 @@ const IFACE_XML = `
       <arg type="b" direction="out" name="ok"/>
       <arg type="s" direction="out" name="error"/>
     </method>
+    <method name="AttachChannel">
+      <arg type="h" direction="in" name="fd"/>
+    </method>
     <method name="RecordShortcut">
       <arg type="s" direction="out" name="accel"/>
       <arg type="s" direction="out" name="status"/>
@@ -44,12 +48,16 @@ export class ClipboardService {
   // ShortcutRecorder de lib/shortcutRecorder.js (los crea extension.js, que es
   // quien conoce el GSettings y el Shell).
   // `authorize(sender) -> Promise<{ok, reason}>`: ver authorizeBusCaller.
-  constructor({ shortcuts = null, recorder = null, panelIcon = null, authorize }) {
+  // `onMessage(texto)` y `onClose()`: mensajes y cierre del canal privado con la app.
+  constructor({ shortcuts = null, recorder = null, panelIcon = null, authorize, onMessage = () => {}, onClose = () => {} }) {
     if (typeof authorize !== "function") throw new Error("ClipboardService necesita authorize()");
     this._authorize = authorize;
     this._shortcuts = shortcuts;
     this._recorder = recorder;
     this._panelIcon = panelIcon;
+    this._onMessage = onMessage;
+    this._onClose = onClose;
+    this._channel = null;
     this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(IFACE_XML, this);
   }
 
@@ -58,24 +66,34 @@ export class ClipboardService {
   }
 
   unexport() {
+    this._channel?.close();
     this._dbusImpl.unexport();
   }
 
   // Los cuatro métodos de atajos solo los atiende al dueño de org.knivchit.App
   // (callerAuth.js). Cualquier otro recibe AccessDenied: no puede reasignar
   // atajos ni tomar el grab modal del Shell.
-  _guarded(invocation, run) {
-    this._authorize(invocation.get_sender())
-      .then(({ ok, reason }) => {
+  // `release` libera lo que el mensaje trae (descriptores) si la llamada se deniega o falla antes de `run`.
+  _guarded(invocation, run, release = () => {}) {
+    const fail = (e) => invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", `Knivchit: ${e.message ?? e}`);
+    this._authorize(invocation.get_sender()).then(
+      ({ ok, reason }) => {
         if (!ok) {
+          release();
           invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", `Knivchit: ${reason}`);
           return;
         }
-        run();
-      })
-      .catch((e) => {
-        invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", `Knivchit: ${e.message ?? e}`);
-      });
+        try {
+          run();
+        } catch (e) {
+          fail(e);
+        }
+      },
+      (e) => {
+        release();
+        fail(e);
+      },
+    );
   }
 
   // Acción -> acelerador GTK ("" si no hay ninguno asignado).
@@ -116,6 +134,31 @@ export class ClipboardService {
     });
   }
 
+  // La app entrega un extremo de un socketpair en la lista de descriptores del mensaje (`h` es su
+  // índice). Texto y órdenes viajan por ese fd, no por el bus. Un adjunto nuevo cierra el anterior.
+  AttachChannelAsync([handle], invocation) {
+    // Los descriptores se sacan del mensaje ya: un llamante denegado no debe dejárselos retenidos
+    // hasta el GC del Shell, y una copia viva impediría ver el EOF al cerrar el canal.
+    const fds = invocation.get_message().get_unix_fd_list()?.steal_fds() ?? [];
+    const release = () => fds.forEach((fd) => GLib.close(fd));
+    this._guarded(
+      invocation,
+      () => {
+        if (fds.length !== 1 || handle !== 0) {
+          release();
+          invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "Knivchit: se esperaba un solo descriptor");
+          return;
+        }
+        // El canal nuevo se crea antes de cerrar el vigente: si el fd no sirve, el vigente sigue.
+        const channel = new PrivateChannel(fds[0], { onMessage: this._onMessage, onClose: this._onClose });
+        this._channel?.close();
+        this._channel = channel;
+        invocation.return_value(new GLib.Variant("()", []));
+      },
+      release,
+    );
+  }
+
   // Graba UNA combinación con el teclado capturado por el Shell y la devuelve
   // como (accel, status); respuesta asíncrona. Si quien llama desaparece del
   // bus a mitad, se aborta la grabación para liberar el grab.
@@ -140,22 +183,34 @@ export class ClipboardService {
   }
 }
 
+// El daemon contesta GetConnectionCredentials con un pidfd (ProcessFD) que no se usa: se cierra al
+// llegar, para no dejar un descriptor abierto por llamada hasta el GC (cualquier proceso podría
+// provocar llamadas de autorización).
+function callBus(connection, method, params, replyType, timeoutMs, done) {
+  connection.call_with_unix_fd_list(
+    "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method, params,
+    new GLib.VariantType(replyType), Gio.DBusCallFlags.NONE, timeoutMs, null, null,
+    (c, res) => {
+      let reply = null;
+      let error = null;
+      try {
+        let fds;
+        [reply, fds] = c.call_with_unix_fd_list_finish(res);
+        fds?.steal_fds().forEach((fd) => GLib.close(fd));
+      } catch (e) {
+        error = e;
+      }
+      done(error, reply);
+    },
+  );
+}
+
 // Autorizador real: consulta al bus (GetNameOwner / GetConnectionCredentials).
-export function authorizeBusCaller(connection) {
+export function authorizeBusCaller(connection, exeOf = readProcessExecutable) {
   const busCall = (method, params, replyType) =>
-    new Promise((resolve, reject) => {
-      connection.call(
-        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method, params,
-        new GLib.VariantType(replyType), Gio.DBusCallFlags.NONE, 2000, null,
-        (c, res) => {
-          try {
-            resolve(c.call_finish(res).deepUnpack());
-          } catch (e) {
-            reject(e);
-          }
-        },
-      );
-    });
+    new Promise((resolve, reject) =>
+      callBus(connection, method, params, replyType, 2000, (error, reply) => (error ? reject(error) : resolve(reply.deepUnpack()))),
+    );
   const deps = {
     ownerOf: async (name) => {
       try {
@@ -173,6 +228,7 @@ export function authorizeBusCaller(connection) {
       }
     },
   };
+  deps.exeOf = exeOf;
   deps.ownUid = async () => (await deps.credentialsOf(connection.get_unique_name()))?.uid ?? -1;
   return (sender) => authorizeCaller(sender, deps);
 }
@@ -238,19 +294,12 @@ export function watchAppProcess(connection, onChange, exeOf = readProcessExecuta
     APP_BUS_NAME,
     Gio.BusNameWatcherFlags.NONE,
     (conn, _name, owner) => {
-      conn.call(
-        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionCredentials",
-        new GLib.Variant("(s)", [owner]), new GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, 2000, null,
-        (c, res) => {
-          try {
-            const [info] = c.call_finish(res).deepUnpack();
-            const pid = info.ProcessID?.deepUnpack() ?? null;
-            set(pid !== null && isAppExecutable(exeOf(pid)) ? pid : null);
-          } catch {
-            set(null);
-          }
-        },
-      );
+      callBus(conn, "GetConnectionCredentials", new GLib.Variant("(s)", [owner]), "(a{sv})", 2000, (error, reply) => {
+        if (error) return set(null);
+        const [info] = reply.deepUnpack();
+        const pid = info.ProcessID?.deepUnpack() ?? null;
+        set(pid !== null && isAppExecutable(exeOf(pid)) ? pid : null);
+      });
     },
     () => set(null),
   );
