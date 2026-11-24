@@ -140,6 +140,16 @@ el overlay y el pin se quedan siempre oscuros.
   `app/package.json` y `extension/metadata.json`.
 - No hay ambiente bajo: se prueba en local con `pnpm tauri dev`.
 
+## Tablero
+
+Los tickets son issues de GitHub en un Project privado con las columnas Pendiente,
+En curso, En revisión y Hecho, y el campo Prioridad (Alta, Media, Baja). Etiquetas de tipo:
+`bug`, `feature`, `enhancement`, `maintenance` y `client`.
+
+- Un padre pasa a En curso cuando arranca su primer hijo.
+- Se usan sub-issues hasta dos niveles (convención del proyecto). Las partes se crean cuando el diseño
+  está decidido (después del prototipo, si lo hay), no antes.
+
 ## Definición de hecho
 
 1. Cumple los criterios de aceptación del ticket.
