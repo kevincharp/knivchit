@@ -213,32 +213,32 @@ describe("atajos del overlay (spec §2.3)", () => {
 	});
 });
 
-describe("una pulsación se procesa una sola vez aunque el atajo re-renderice", () => {
-	// Causa del Alt+H «roto» en uso real: el manejador de `document` (captura)
-	// cambia el estado, React re-renderiza y re-registra los listeners ANTES de
-	// que el mismo evento llegue a `window`; si la deduplicación vive dentro del
-	// efecto, el listener nuevo no ha visto el evento y lo procesa otra vez
-	// (la herramienta se enciende y se apaga en la misma pulsación).
-	function Rerendering({ onTool }: { onTool: () => void }) {
-		const [, setN] = useState(0);
-		useCaptureShortcuts({
-			onCancel: vi.fn(),
-			onConfirm: vi.fn(),
-			onCopy: vi.fn(),
-			onSave: vi.fn(),
-			onSaveAs: vi.fn(),
-			onUndo: vi.fn(),
-			onRedo: vi.fn(),
-			onHelp: vi.fn(),
-			onDeleteSelected: vi.fn(),
-			onToolKey: () => {
-				onTool();
-				flushSync(() => setN((n) => n + 1));
-			},
-		});
-		return <button type="button">botón</button>;
-	}
+// Causa del Alt+H «roto» en uso real: el manejador de `document` (captura)
+// cambia el estado, React re-renderiza y re-registra los listeners ANTES de
+// que el mismo evento llegue a `window`; si la deduplicación vive dentro del
+// efecto, el listener nuevo no ha visto el evento y lo procesa otra vez
+// (la herramienta se enciende y se apaga en la misma pulsación).
+function Rerendering({ onTool }: { onTool: () => void }) {
+	const [, setN] = useState(0);
+	useCaptureShortcuts({
+		onCancel: vi.fn(),
+		onConfirm: vi.fn(),
+		onCopy: vi.fn(),
+		onSave: vi.fn(),
+		onSaveAs: vi.fn(),
+		onUndo: vi.fn(),
+		onRedo: vi.fn(),
+		onHelp: vi.fn(),
+		onDeleteSelected: vi.fn(),
+		onToolKey: () => {
+			onTool();
+			flushSync(() => setN((n) => n + 1));
+		},
+	});
+	return <button type="button">botón</button>;
+}
 
+describe("una pulsación se procesa una sola vez aunque el atajo re-renderice", () => {
 	it("Alt+H llama a onToolKey una vez", () => {
 		const onTool = vi.fn();
 		const { getByRole } = render(<Rerendering onTool={onTool} />);

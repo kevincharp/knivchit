@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { createRef, useState } from "react";
+import { createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnnotationCanvas, type CanvasLayerApi } from "./AnnotationCanvas";
 import {
@@ -91,6 +91,61 @@ function flushFrames() {
 	});
 }
 
+function SelectHarness({
+	initial,
+	selectedId,
+	onSelect,
+	layerRef,
+	onRender,
+}: {
+	initial: AnnotationHistory;
+	selectedId: string | null;
+	onSelect: (id: string | null) => void;
+	layerRef: RefObject<CanvasLayerApi | null>;
+	onRender: (history: AnnotationHistory) => void;
+}) {
+	const [history, setHistory] = useState(initial);
+	onRender(history);
+	return (
+		<AnnotationCanvas
+			image={new Image()}
+			selection={SELECTION}
+			scale={SCALE}
+			tool="select"
+			color="#000000"
+			strokeWidth={4}
+			history={history}
+			onHistoryChange={setHistory}
+			selectedId={selectedId}
+			onSelect={onSelect}
+			layerRef={layerRef}
+		/>
+	);
+}
+
+function CreateHarness({
+	initial,
+	onRender,
+}: {
+	initial: AnnotationHistory;
+	onRender: (history: AnnotationHistory) => void;
+}) {
+	const [history, setHistory] = useState(initial);
+	onRender(history);
+	return (
+		<AnnotationCanvas
+			image={new Image()}
+			selection={SELECTION}
+			scale={SCALE}
+			tool="text"
+			color="#ff0000"
+			strokeWidth={4}
+			history={history}
+			onHistoryChange={setHistory}
+		/>
+	);
+}
+
 /** Canvas con un historial real (estado), para comprobar también deshacer y rehacer. */
 function setup(
 	annotation: Annotation,
@@ -103,26 +158,17 @@ function setup(
 		present: [annotation],
 		future: [],
 	};
-	function Harness() {
-		const [history, setHistory] = useState(latest);
-		latest = history;
-		return (
-			<AnnotationCanvas
-				image={new Image()}
-				selection={SELECTION}
-				scale={SCALE}
-				tool="select"
-				color="#000000"
-				strokeWidth={4}
-				history={history}
-				onHistoryChange={setHistory}
-				selectedId={selectedId}
-				onSelect={onSelect}
-				layerRef={api}
-			/>
-		);
-	}
-	const view = render(<Harness />);
+	const view = render(
+		<SelectHarness
+			initial={latest}
+			selectedId={selectedId}
+			onSelect={onSelect}
+			layerRef={api}
+			onRender={(history) => {
+				latest = history;
+			}}
+		/>,
+	);
 	const canvas = view.getByRole("img", {
 		name: "Vista previa de la selección con anotaciones",
 	});
@@ -333,23 +379,14 @@ describe("redimensionar un texto con sus manijas desde el canvas (coordenadas de
 describe("crear un texto: el recuadro crece al escribir hasta el borde derecho del área", () => {
 	function setupCreate() {
 		let latest: AnnotationHistory = { past: [], present: [], future: [] };
-		function Harness() {
-			const [history, setHistory] = useState(latest);
-			latest = history;
-			return (
-				<AnnotationCanvas
-					image={new Image()}
-					selection={SELECTION}
-					scale={SCALE}
-					tool="text"
-					color="#ff0000"
-					strokeWidth={4}
-					history={history}
-					onHistoryChange={setHistory}
-				/>
-			);
-		}
-		const view = render(<Harness />);
+		const view = render(
+			<CreateHarness
+				initial={latest}
+				onRender={(history) => {
+					latest = history;
+				}}
+			/>,
+		);
 		const canvas = view.getByRole("img", {
 			name: "Vista previa de la selección con anotaciones",
 		});
