@@ -143,8 +143,9 @@ el overlay y el pin se quedan siempre oscuros.
 ## Tablero
 
 Los tickets son issues de GitHub en un Project privado con las columnas Pendiente,
-En curso, En revisión y Hecho, y el campo Prioridad (Alta, Media, Baja). Etiquetas de tipo:
-`bug`, `feature`, `enhancement`, `maintenance` y `client`.
+En curso, En revisión y Hecho, y el campo Priority (Alta, Media, Baja). El tipo es el campo Type
+de GitHub (Bug, Feature, Task) y lo pone el agente al crear o reescribir el issue, no una etiqueta;
+`client` sigue como etiqueta.
 
 - Un padre pasa a En curso cuando arranca su primer hijo.
 - Se usan sub-issues hasta dos niveles (convención del proyecto). Las partes se crean cuando el diseño
