@@ -17,14 +17,18 @@ body:
     attributes:
       label: Contexto adicional
       description: Pantalla, enlace o captura (sin datos privados).
-  - type: checkboxes
+  - type: dropdown
     id: tipo
     attributes:
       label: Tipo
-      description: Opcional. Si no marcás ninguno, lo define el mantenedor.
+      description: Opcional. Si no elegís ninguno, lo define el mantenedor.
       options:
-        - label: bug
-        - label: feature
-        - label: enhancement
-        - label: maintenance
-        - label: client
+        - Bug
+        - Feature
+        - Task
+  - type: checkboxes
+    id: cliente
+    attributes:
+      label: Cliente
+      options:
+        - label: Lo pidió un cliente

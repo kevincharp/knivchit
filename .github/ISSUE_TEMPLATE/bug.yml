@@ -1,6 +1,6 @@
 name: Report a bug
 description: Something does not work as it should
-labels: ["bug"]
+type: Bug
 body:
   - type: markdown
     attributes:

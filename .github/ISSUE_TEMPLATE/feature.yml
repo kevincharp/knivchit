@@ -1,6 +1,6 @@
 name: Suggest a feature
 description: An idea to improve the project
-labels: ["enhancement"]
+type: Feature
 body:
   - type: markdown
     attributes:
