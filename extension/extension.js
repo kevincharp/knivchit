@@ -8,6 +8,9 @@ import { Extension, InjectionManager } from "resource:///org/gnome/shell/extensi
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import { PanelIconController } from "./lib/panelIcon.js";
+import { InsertController } from "./lib/insertController.js";
+import { describeWindow } from "./lib/insertTarget.js";
+import { LOGIN_NAME, watchLoginManager } from "./lib/loginSignals.js";
 import { decideCallAppOutcome } from "./lib/callAppRetry.js";
 import { authorizeBusCaller, ClipboardService, requestServiceName, SERVICE_BUS_NAME, watchAppProcess } from "./lib/clipboardService.js";
 import { ShortcutRecorder } from "./lib/shortcutRecorder.js";
@@ -79,11 +82,31 @@ export default class KnivchitExtension extends Extension {
       destroyIcon: (button) => button?.destroy(),
       appRunning: this._appPid !== null,
     });
+    // Sesión de inserción (5.2): solo nace en el atajo del panel y termina por un único camino.
+    // Reloj de pared en ms: cuenta la suspensión (el monotónico de Linux no) y, si salta hacia
+    // atrás, InsertSession cierra con clock_back; el monotónico (no cuenta la suspensión) acota los retrocesos pequeños.
+    this._insert = new InsertController({
+      clock: () => Math.floor(GLib.get_real_time() / 1000),
+      monotonic: () => Math.floor(GLib.get_monotonic_time() / 1000),
+      closePicker: () => this._closePicker(),
+      onFinish: () => this._unwatchInsertSession(),
+    });
+    // Sin bus del sistema solo faltan suspend y logout; la extensión se habilita igual.
+    this._unwatchLogin = null;
+    try {
+      this._unwatchLogin = watchLoginManager(Gio.DBus.system, (reason) => this._insert?.endSession(reason), LOGIN_NAME);
+    } catch {
+      console.error("Knivchit: sin bus del sistema; la sesión de inserción no se cerrará al suspender ni apagar.");
+    }
     this._service = new ClipboardService({
       shortcuts: this._shortcuts,
       recorder: this._recorder,
       panelIcon: this._panelIcon,
       authorize: authorizeBusCaller(Gio.DBus.session),
+      onMessage: () => {}, // la inserción es de 5.3: por ahora el mensaje se descarta sin registrarlo
+      onClose: (why) => {
+        if (why === "closed") this._insert?.endSession("channel_closed");
+      },
     });
     this._service.export(Gio.DBus.session, "/org/knivchit/ClipboardService");
     // Sin cola (DO_NOT_QUEUE): si otro proceso ya tiene el nombre, no se disimula —se
@@ -130,9 +153,12 @@ export default class KnivchitExtension extends Extension {
       this._caret = { x: rect.get_x(), y: rect.get_y(), width: rect.get_width(), height: rect.get_height() };
     });
     this._picker = null;
+    this._closingPickers = new WeakSet();
     this._pickerContext = null;
     this._lastPickerOpen = 0;
     this._sessionUpdatedId = Main.sessionMode.connect("updated", () => {
+      if (Main.sessionMode.isLocked || Main.sessionMode.currentMode === "unlock-dialog" || Main.screenShield?.active)
+        this._insert?.endSession("locked");
       if (Main.sessionMode.isLocked) this._closePicker();
     });
 
@@ -149,6 +175,7 @@ export default class KnivchitExtension extends Extension {
     // org.knivchit.App llega de forma asíncrona; al conocerlo se revisan las ventanas ya vistas.
     this._unwatchApp = watchAppProcess(Gio.DBus.session, (pid) => {
       this._appPid = pid;
+      this._insert?.trackAppOwner(pid);
       this._panelIcon?.setAppRunning(pid !== null); // el icono solo existe con la app en marcha
       if (pid !== null)
         for (const win of [...(this._titleHandlers?.keys() ?? [])]) {
@@ -198,9 +225,11 @@ export default class KnivchitExtension extends Extension {
       this._placeMainWindow(win);
       this._placePicker(win);
     });
+    const winId = win.get_id();
     const unmanagedId = win.connect("unmanaged", () => {
       this._titleHandlers.delete(win);
       if (this._picker === win) this._picker = null;
+      this._insert?.panelClosed(winId);
     });
     this._titleHandlers.set(win, [id, sizeId, unmanagedId]);
     check();
@@ -241,6 +270,10 @@ export default class KnivchitExtension extends Extension {
     if (Main.sessionMode.isLocked || now - this._lastPickerOpen < PICKER_COOLDOWN_MS * 1000) return;
     this._lastPickerOpen = now;
     this._pickerContext = this._capturePickerContext();
+    // La sesión nace aquí y en ningún otro sitio: el destino es la ventana con foco AHORA.
+    const focusWindow = global.display.focus_window;
+    const panelId = this._picker?.get_id() ?? null; // ya visible (SwitchTab): no habrá ventana nueva que registrar
+    if (this._insert.open(describeWindow(focusWindow), this._appPid, panelId)) this._watchInsertSession(focusWindow);
     this._callApp("ShowPicker", new GLib.Variant("(s)", [tab]));
   }
 
@@ -253,12 +286,20 @@ export default class KnivchitExtension extends Extension {
   // Solo el panel de la propia app (título y PID). Una segunda ventana del panel se cierra:
   // nunca hay dos. Se coloca una vez, cuando ya tiene tamaño, encima y con el foco.
   _placePicker(win) {
-    if (!isPickerWindowTitle(win.get_title()) || !isOwnedByApp(win.get_pid(), this._appPid)) return;
+    // Wayland nativo: el PID de una ventana XWayland sale de _NET_WM_PID, que un cliente puede falsear.
+    if (
+      this._closingPickers.has(win) ||
+      win.get_client_type() !== Meta.WindowClientType.WAYLAND ||
+      !isPickerWindowTitle(win.get_title()) ||
+      !isOwnedByApp(win.get_pid(), this._appPid)
+    )
+      return;
     if (Main.sessionMode.isLocked || (this._picker && this._picker !== win)) {
       win.delete(global.get_current_time());
       return;
     }
     this._picker = win;
+    this._insert?.registerPanel(win.get_id());
     const size = win.get_frame_rect();
     if (this._placed.has(win) || size.width <= 0 || size.height <= 0) return;
     this._placed.add(win);
@@ -282,8 +323,41 @@ export default class KnivchitExtension extends Extension {
     this._idleIds.add(id);
   }
 
+  // Mientras hay sesión: cada cambio de foco, la destrucción del destino y un temporizador de 1 s
+  // para los plazos. Se desconecta todo al terminar (también en disable()).
+  _watchInsertSession(targetWindow) {
+    const watch = { targetWindow };
+    watch.focusId = global.display.connect("notify::focus-window", () => {
+      this._insert.trackFocus(describeWindow(global.display.focus_window));
+    });
+    watch.unmanagedId = targetWindow.connect("unmanaged", () => {
+      watch.targetWindow = null; // ya no existe: no hay nada que desconectar
+      this._insert.endSession("target_closed");
+    });
+    watch.timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+      this._insert.tick();
+      return GLib.SOURCE_CONTINUE;
+    });
+    this._insertWatch = watch;
+  }
+
+  _unwatchInsertSession() {
+    const watch = this._insertWatch;
+    if (!watch) return;
+    this._insertWatch = null;
+    global.display.disconnect(watch.focusId);
+    watch.targetWindow?.disconnect(watch.unmanagedId);
+    GLib.Source.remove(watch.timerId);
+  }
+
+  // El panel que se cierra deja de ser el vigente ya: así uno nuevo no se borra por un `_picker`
+  // obsoleto, ni un aviso tardío de este lo confunde con el nuevo.
   _closePicker() {
-    this._picker?.delete(global.get_current_time());
+    const closing = this._picker;
+    if (!closing) return;
+    this._picker = null;
+    this._closingPickers.add(closing);
+    closing.delete(global.get_current_time());
   }
 
   // Monitor del puntero; sin él, el de la ventana con foco; sin ella, el primario.
@@ -511,6 +585,10 @@ export default class KnivchitExtension extends Extension {
   }
 
   disable() {
+    this._insert?.endSession("logout");
+    this._unwatchLogin?.();
+    this._unwatchLogin = null;
+    this._insert = null;
     this._panelIcon?.stop();
     this._panelIcon = null;
     this._recorder?.dispose(); // libera el grab modal si había una grabación en curso

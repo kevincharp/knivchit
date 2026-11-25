@@ -2,6 +2,10 @@ import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import { FrameDecoder, MAX_MESSAGE_BYTES } from "./channelCodec.js";
 
+// Marcos de 1 byte caben cientos por lectura y cada mensaje ejecuta lógica en el Shell:
+// por encima de este tope en una sola lectura el canal se cierra por abuso.
+export const MAX_MESSAGES_PER_READ = 64;
+
 // Extremo de la extensión del canal privado con la app: lee mensajes enmarcados del fd y los
 // entrega a `onMessage(texto)`. Cualquier EOF, error o marco inválido cierra el canal; `onClose()`
 // se llama una sola vez. Solo lee: la extensión no devuelve nada por aquí.
@@ -27,6 +31,7 @@ export class PrivateChannel {
         const bytes = stream.read_bytes_finish(res);
         if (bytes.get_size() === 0) return this.close();
         messages = this._decoder.push(bytes.toArray());
+        if (messages.length > MAX_MESSAGES_PER_READ) return this.close();
       } catch {
         return this.close();
       }

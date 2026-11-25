@@ -57,7 +57,7 @@ const panelIcon = new PanelIconController({
   appRunning: true, // el servicio solo atiende a la app, que por definición está en marcha
 });
 panelIcon.start();
-const service = new ClipboardService({ shortcuts, recorder, panelIcon, authorize: authorizeBusCaller(connection, () => "/tmp/.mount_x/usr/bin/knivchit") });
+const service = new ClipboardService({ shortcuts, recorder, panelIcon, onMessage: () => {}, onClose: () => {}, authorize: authorizeBusCaller(connection, () => "/tmp/.mount_x/usr/bin/knivchit") });
 service.export(connection, "/org/knivchit/ClipboardService");
 
 // La llamada va por una segunda conexión: ida y vuelta real por el bus.
@@ -265,7 +265,7 @@ const press = (keyName, mods = []) => recorder.key({ keyName, mods, isModifier: 
 }
 // 6. sin grabador (no debería pasar en producción): unavailable, sin error D-Bus
 {
-  const lonely = new ClipboardService({ shortcuts, authorize: async () => ({ ok: true, reason: "" }) });
+  const lonely = new ClipboardService({ shortcuts, onMessage: () => {}, onClose: () => {}, authorize: async () => ({ ok: true, reason: "" }) });
   const c2 = Gio.DBusConnection.new_for_address_sync(
     GLib.getenv("DBUS_SESSION_BUS_ADDRESS"),
     Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, null, null);

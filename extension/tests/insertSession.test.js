@@ -15,6 +15,7 @@ function make() {
   const state = { now: 1_000_000, ended: [] };
   const session = new InsertSession({
     clock: () => state.now,
+    monotonic: () => state.now,
     onEnd: (reason) => state.ended.push(reason),
   });
   return { state, session };
@@ -84,7 +85,7 @@ for (const reason of END_REASONS) {
   const { state, session } = make();
   session.open();
   session.end(reason);
-  session.end("escape");
+  session.end("panel_closed");
   check(state.ended.join() === reason, `end(${reason}) avisa una vez con su motivo, dio ${state.ended}`);
   check(session.isActive() === false, `tras end(${reason}) no hay sesión`);
   check(session.tryInsert(4).reason === "no_session", `tras end(${reason}) se rechaza insertar`);
@@ -93,7 +94,7 @@ for (const reason of END_REASONS) {
 // end sin sesión no avisa.
 {
   const { state, session } = make();
-  session.end("escape");
+  session.end("panel_closed");
   check(state.ended.length === 0, "end sin sesión no llama a onEnd");
 }
 
@@ -197,15 +198,80 @@ for (const bad of [Number.NaN, -1, -1e9, 1.5, Number.POSITIVE_INFINITY, undefine
   const state = { now: 1_000_000, ended: [] };
   const session = new InsertSession({
     clock: () => state.now,
+    monotonic: () => state.now,
     onEnd: (reason) => {
       state.ended.push(reason);
-      if (reason === "escape") session.open();
+      if (reason === "panel_closed") session.open();
     },
   });
   session.open();
-  session.end("escape");
-  check(state.ended.join() === "escape", `un solo cierre, dio ${state.ended}`);
+  session.end("panel_closed");
+  check(state.ended.join() === "panel_closed", `un solo cierre, dio ${state.ended}`);
   check(session.isActive() === true, "la sesión reabierta desde onEnd está activa");
+}
+
+// Dos relojes: el real cuenta la suspensión pero puede retroceder; el monotónico nunca retrocede.
+// El tiempo transcurrido es el MAYOR de los dos deltas, así un retroceso pequeño del real no alarga plazos.
+const makeTwoClocks = () => {
+  const state = { real: 5_000_000, mono: 100, ended: [] };
+  const session = new InsertSession({
+    clock: () => state.real,
+    monotonic: () => state.mono,
+    onEnd: (reason) => state.ended.push(reason),
+  });
+  return { state, session };
+};
+{
+  const { state, session } = makeTwoClocks();
+  session.open();
+  state.real += 100 * SECOND;
+  state.mono += 100 * SECOND;
+  state.real -= 90 * SECOND;
+  check(session.isActive() === true, "a 100 s monotónicos sigue activa");
+  state.real += 20 * SECOND;
+  state.mono += 20 * SECOND;
+  check(session.isActive() === false && state.ended.join() === "idle", `a 120 s monotónicos cierra por idle aunque el real retrocediera, dio ${state.ended}`);
+}
+{
+  const { state, session } = makeTwoClocks();
+  session.open();
+  const step = (ms) => {
+    state.real += ms;
+    state.mono += ms;
+    session.touch();
+  };
+  step(100 * SECOND);
+  state.real += 100 * SECOND;
+  state.mono += 100 * SECOND;
+  state.real -= 90 * SECOND;
+  session.touch();
+  while (state.mono - 100 < CEILING - 60 * SECOND) step(60 * SECOND);
+  check(session.isActive() === true, "antes de 900 s monotónicos sigue activa");
+  step(60 * SECOND);
+  check(state.ended.join() === "ceiling", `a 900 s monotónicos cierra por ceiling aunque el real retrocediera, dio ${state.ended}`);
+}
+// Suspensión: el real salta y el monotónico se queda quieto; el real también cuenta.
+{
+  const { state, session } = makeTwoClocks();
+  session.open();
+  state.real += IDLE;
+  check(session.isActive() === false && state.ended.join() === "idle", `suspensión de 120 s: idle, dio ${state.ended}`);
+}
+{
+  const { state, session } = makeTwoClocks();
+  session.open();
+  for (let t = 0; t < CEILING; t += 60 * SECOND) {
+    state.real += 60 * SECOND;
+    session.touch();
+  }
+  check(state.ended.join() === "ceiling", `suspensión de 900 s con actividad: ceiling, dio ${state.ended}`);
+}
+// Un retroceso del real por debajo de la última actividad sigue cerrando por clock_back.
+{
+  const { state, session } = makeTwoClocks();
+  session.open();
+  state.real -= 1;
+  check(session.isActive() === false && state.ended.join() === "clock_back", "retroceso grande: clock_back");
 }
 
 if (failures.length > 0) {

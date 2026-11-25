@@ -48,9 +48,11 @@ export class ClipboardService {
   // ShortcutRecorder de lib/shortcutRecorder.js (los crea extension.js, que es
   // quien conoce el GSettings y el Shell).
   // `authorize(sender) -> Promise<{ok, reason}>`: ver authorizeBusCaller.
-  // `onMessage(texto)` y `onClose()`: mensajes y cierre del canal privado con la app.
-  constructor({ shortcuts = null, recorder = null, panelIcon = null, authorize, onMessage = () => {}, onClose = () => {} }) {
+  // `onMessage(texto)` y `onClose(motivo)`: mensajes y cierre del canal privado con la app;
+  // `motivo` es "replaced" (lo sustituyó un adjunto nuevo) o "closed" (cierre real).
+  constructor({ shortcuts = null, recorder = null, panelIcon = null, authorize, onMessage, onClose }) {
     if (typeof authorize !== "function") throw new Error("ClipboardService necesita authorize()");
+    if (typeof onMessage !== "function" || typeof onClose !== "function") throw new Error("ClipboardService necesita onMessage() y onClose()");
     this._authorize = authorize;
     this._shortcuts = shortcuts;
     this._recorder = recorder;
@@ -150,9 +152,13 @@ export class ClipboardService {
           return;
         }
         // El canal nuevo se crea antes de cerrar el vigente: si el fd no sirve, el vigente sigue.
-        const channel = new PrivateChannel(fds[0], { onMessage: this._onMessage, onClose: this._onClose });
-        this._channel?.close();
+        const channel = new PrivateChannel(fds[0], {
+          onMessage: this._onMessage,
+          onClose: () => this._onClose(this._channel === channel ? "closed" : "replaced"),
+        });
+        const previous = this._channel;
         this._channel = channel;
+        previous?.close();
         invocation.return_value(new GLib.Variant("()", []));
       },
       release,

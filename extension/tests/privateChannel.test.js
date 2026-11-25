@@ -30,6 +30,7 @@ const PATH = "/org/knivchit/ClipboardService";
 let exe = "/tmp/.mount_x/usr/bin/knivchit";
 const received = [];
 let closes = 0;
+const closeReasons = [];
 const connection = bus();
 const service = new ClipboardService({
   authorize: authorizeBusCaller(connection, () => exe),
@@ -37,7 +38,10 @@ const service = new ClipboardService({
     received.push(text);
     if (text === "boom") throw new Error("fallo de prueba");
   },
-  onClose: () => closes++,
+  onClose: (why) => {
+    closes++;
+    closeReasons.push(why);
+  },
 });
 service.export(connection, PATH);
 connection.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
@@ -164,6 +168,7 @@ const second = attach();
 if (typeof second.out?.message === "string") fail(`segundo adjunto: ${second.out.message}`);
 pump(100);
 eq(closes, 1, "reemplazar cierra el anterior y avisa");
+eq(closeReasons, ["replaced"], "un cierre por reemplazo se distingue del cierre real");
 eq(peerClosed(first.app), true, "el primer canal ve EOF");
 send(second.app, encodeFrame("por el segundo"));
 eq(received.at(-1), "por el segundo", "el segundo canal funciona");
@@ -225,6 +230,39 @@ for (const [label, bad] of [
   c.app.close(null);
   pump(150);
   eq(closes, before + 1, "EOF de la app cierra el canal y avisa");
+  eq(closeReasons.at(-1), "closed", "el EOF es un cierre real");
+}
+
+// 7b. Límite de ritmo: más de 64 mensajes en una sola lectura cierran el canal por abuso, sin entregar ninguno.
+const flood = (n) => {
+  const frames = Array.from({ length: n }, () => encodeFrame("x"));
+  const all = new Uint8Array(frames.reduce((sum, f) => sum + f.length, 0));
+  frames.reduce((at, f) => (all.set(f, at), at + f.length), 0);
+  return all;
+};
+{
+  const c = attach();
+  pump(100);
+  const before = [received.length, closes];
+  send(c.app, flood(64));
+  eq([received.length, closes], [before[0] + 64, before[1]], "64 mensajes en una lectura se entregan");
+  send(c.app, flood(65));
+  eq([received.length, closes], [before[0] + 64, before[1] + 1], "65 en una lectura: ninguno entregado y canal cerrado");
+  eq(closeReasons.at(-1), "closed", "el abuso es un cierre real");
+  eq(peerClosed(c.app), true, "el par ve EOF tras el abuso");
+}
+
+// 7c. onMessage y onClose son obligatorios.
+for (const missing of ["onMessage", "onClose"]) {
+  const handlers = { authorize: async () => ({ ok: true, reason: "" }), onMessage: () => {}, onClose: () => {} };
+  delete handlers[missing];
+  let threw = false;
+  try {
+    new ClipboardService(handlers);
+  } catch {
+    threw = true;
+  }
+  eq(threw, true, `sin ${missing} el servicio no se construye`);
 }
 
 // 8. Abrir y cerrar canales legítimos no acumula descriptores en la extensión.
@@ -247,6 +285,7 @@ for (const [label, bad] of [
   service.unexport();
   pump(100);
   eq(closes, before + 1, "unexport cierra el canal y avisa");
+  eq(closeReasons.at(-1), "closed", "unexport es un cierre real");
   eq(peerClosed(c.app), true, "el par ve EOF tras unexport");
 }
 
