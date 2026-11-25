@@ -176,7 +176,9 @@ describe("Picker", () => {
 	it("muestra el pie con la ayuda y «Copiado» ~1,5 s tras copiar", async () => {
 		vi.useFakeTimers();
 		render(<Picker />);
-		expect(screen.getByText("Clic: copiar · Esc: cerrar")).toBeInTheDocument();
+		expect(
+			screen.getByText("Clic: insertar · Enter: copiar · Esc: cerrar"),
+		).toBeInTheDocument();
 		fireEvent.keyDown(search(), { key: "Enter" });
 		await act(async () => {});
 		expect(screen.getByText("Copiado")).toBeInTheDocument();
@@ -186,11 +188,11 @@ describe("Picker", () => {
 		expect(screen.queryByText("Copiado")).toBeNull();
 	});
 
-	it("un clic copia y además pide insertar, con un aviso que no promete la inserción", async () => {
+	it("un clic copia, pide insertar y cierra el panel", async () => {
 		render(<Picker />);
 		fireEvent.change(search(), { target: { value: "mate" } });
 		fireEvent.click(screen.getAllByRole("option")[0], { detail: 1 });
-		await screen.findByText("Copiado. Se insertó si la ventana lo admite.");
+		await waitFor(() => expect(tauri.closePicker).toHaveBeenCalledTimes(1));
 		expect(tauri.pickEmoji).toHaveBeenCalledWith("🧉");
 		expect(tauri.insertText).toHaveBeenCalledWith("🧉");
 	});
@@ -202,6 +204,7 @@ describe("Picker", () => {
 		await screen.findByText("Copiado");
 		expect(tauri.pickEmoji).toHaveBeenCalledWith("🧉");
 		expect(tauri.insertText).not.toHaveBeenCalled();
+		expect(tauri.closePicker).not.toHaveBeenCalled();
 	});
 
 	it("si no hay canal con la extensión avisa de que solo se copió", async () => {
@@ -209,6 +212,7 @@ describe("Picker", () => {
 		render(<Picker />);
 		fireEvent.click(screen.getAllByRole("option")[0], { detail: 1 });
 		await screen.findByText("Solo copiado: la extensión no está disponible");
+		expect(tauri.closePicker).not.toHaveBeenCalled();
 	});
 
 	it.each(["panel_inactive", "not_picker", "insert_unavailable"])(
@@ -218,6 +222,7 @@ describe("Picker", () => {
 			render(<Picker />);
 			fireEvent.click(screen.getAllByRole("option")[0], { detail: 1 });
 			await screen.findByText("Solo copiado");
+			expect(tauri.closePicker).not.toHaveBeenCalled();
 		},
 	);
 
@@ -228,28 +233,16 @@ describe("Picker", () => {
 		await screen.findByText("Copiado");
 		expect(tauri.pickEmoji).toHaveBeenCalledWith("🧉");
 		expect(tauri.insertText).not.toHaveBeenCalled();
-	});
-
-	it("tras insertar, el aviso de envío sigue visible aunque el panel pierda el foco", async () => {
-		render(<Picker />);
-		fireEvent.click(screen.getAllByRole("option")[0], { detail: 1 });
-		await screen.findByText("Copiado. Se insertó si la ventana lo admite.");
-		act(() => {
-			window.dispatchEvent(new FocusEvent("blur"));
-		});
-		expect(
-			screen.getByText("Copiado. Se insertó si la ventana lo admite."),
-		).toBeInTheDocument();
-		expect(
-			screen.getByText("Inactivo: haz clic para volver"),
-		).toBeInTheDocument();
+		expect(tauri.closePicker).not.toHaveBeenCalled();
 	});
 
 	it("el pie anuncia los avisos a los lectores de pantalla", () => {
 		render(<Picker />);
 		const status = screen.getByRole("status");
 		expect(status).toHaveAttribute("aria-live", "polite");
-		expect(status).toHaveTextContent("Clic: copiar · Esc: cerrar");
+		expect(status).toHaveTextContent(
+			"Clic: insertar · Enter: copiar · Esc: cerrar",
+		);
 	});
 
 	it("sin foco el panel se marca inactivo y lo deja de estar al recuperarlo", () => {

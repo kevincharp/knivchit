@@ -14,8 +14,6 @@ import { usePickerKeys } from "./usePickerKeys";
 
 const ACTIVITY_INTERVAL_MS = 1000;
 const FLASH_MS = 1500;
-// El canal no tiene vuelta: la app no sabe si la extensión insertó.
-const SENT_NOTICE = "Copiado. Se insertó si la ventana lo admite.";
 const NO_CHANNEL_NOTICE = "Solo copiado: la extensión no está disponible";
 const TABS: { id: PickerTab; label: string }[] = [
 	{ id: "emoji", label: "Emojis" },
@@ -87,7 +85,8 @@ export function Picker() {
 		}
 		try {
 			await insertText(char);
-			setFlash(SENT_NOTICE);
+			// Sin canal de vuelta la app no sabe si se insertó; con el foco ya en el destino, el panel se cierra.
+			closePicker();
 		} catch (e) {
 			setFlash(
 				e === "channel_unavailable" ? NO_CHANNEL_NOTICE : "Solo copiado",
@@ -153,7 +152,10 @@ export function Picker() {
 				aria-live="polite"
 				className="flex justify-between gap-2 px-3 py-2 text-xs text-[var(--color-fg-muted)]"
 			>
-				<span>{flash ?? (inactive ? "" : "Clic: copiar · Esc: cerrar")}</span>
+				<span>
+					{flash ??
+						(inactive ? "" : "Clic: insertar · Enter: copiar · Esc: cerrar")}
+				</span>
 				{inactive && (
 					<span className="text-[var(--color-fg)]">
 						Inactivo: haz clic para volver
