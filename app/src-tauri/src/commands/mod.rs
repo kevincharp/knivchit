@@ -1,6 +1,7 @@
 pub mod capture_access;
 pub mod capture_flow;
 pub mod hub;
+pub mod insert;
 pub mod output;
 pub mod panel_icon;
 pub mod picker;

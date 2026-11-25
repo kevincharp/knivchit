@@ -103,6 +103,40 @@ enum NameOwner {
     Stranger,
 }
 
+/// Consultas al bus sobre el dueño de `org.knivchit.App` (sustituibles en los tests).
+trait OwnerProbe {
+    async fn has_owner(&mut self) -> zbus::Result<bool>;
+    async fn owner_is_knivchit(&mut self) -> bool;
+}
+
+/// Un dueño que no pasa la comprobación se consulta una vez más: si el legítimo salió entre
+/// `name_has_owner` y la lectura de sus credenciales, no es un extraño.
+async fn classify_owner(mut probe: impl OwnerProbe) -> zbus::Result<NameOwner> {
+    for _ in 0..2 {
+        if !probe.has_owner().await? {
+            return Ok(NameOwner::Free);
+        }
+        if probe.owner_is_knivchit().await {
+            return Ok(NameOwner::Knivchit);
+        }
+    }
+    Ok(NameOwner::Stranger)
+}
+
+struct BusProbe<'a>(&'a zbus::Connection);
+
+impl OwnerProbe for BusProbe<'_> {
+    async fn has_owner(&mut self) -> zbus::Result<bool> {
+        let proxy = zbus::fdo::DBusProxy::new(self.0).await?;
+        let name = zbus::names::BusName::try_from("org.knivchit.App")
+            .expect("nombre de bus válido, fijo en el código");
+        Ok(proxy.name_has_owner(name).await?)
+    }
+    async fn owner_is_knivchit(&mut self) -> bool {
+        dbus::app_name_owner_is_trusted(self.0, &dbus::CallerTrust::enforced_for_this_process()).await
+    }
+}
+
 fn decide_startup(owner: NameOwner, options: LaunchOptions) -> StartupAction {
     match (owner, options.hidden) {
         (NameOwner::Free, _) => StartupAction::Run,
@@ -119,16 +153,7 @@ fn decide_startup(owner: NameOwner, options: LaunchOptions) -> StartupAction {
 fn forward_to_running_instance(options: LaunchOptions) -> Option<i32> {
     async fn query_owner() -> zbus::Result<(zbus::Connection, NameOwner)> {
         let connection = zbus::Connection::session().await?;
-        let proxy = zbus::fdo::DBusProxy::new(&connection).await?;
-        let name = zbus::names::BusName::try_from("org.knivchit.App")
-            .expect("nombre de bus válido, fijo en el código");
-        let owner = if !proxy.name_has_owner(name).await? {
-            NameOwner::Free
-        } else if dbus::app_name_owner_is_trusted(&connection, &dbus::CallerTrust::enforced_for_this_process()).await {
-            NameOwner::Knivchit
-        } else {
-            NameOwner::Stranger
-        };
+        let owner = classify_owner(BusProbe(&connection)).await?;
         Ok((connection, owner))
     }
     async fn show_main(connection: &zbus::Connection) -> zbus::Result<()> {
@@ -249,8 +274,9 @@ pub fn run() {
             }
 
             // Canal privado con la extensión: conexión propia (misma PID que la que posee
-            // `org.knivchit.App`, que es lo que la extensión comprueba); la tarea sostiene el extremo.
+            // `org.knivchit.App`, que es lo que la extensión comprueba). `insert_text` escribe en él.
             let channel_end = std::sync::Arc::new(dbus::channel::ChannelEnd::default());
+            app.manage(channel_end.clone());
             tauri::async_runtime::spawn(async move {
                 let trust = dbus::CallerTrust::enforced_for_this_process();
                 let attached = match zbus::Connection::session().await {
@@ -345,6 +371,7 @@ pub fn run() {
             commands::picker::close_picker,
             commands::picker::picker_activity,
             commands::picker::open_picker,
+            commands::insert::insert_text,
             commands::get_clipboard_history,
             commands::pin_clipboard_entry,
             commands::delete_clipboard_entry,
@@ -420,6 +447,36 @@ mod tests {
         for hidden in [false, true] {
             assert_eq!(decide_startup(NameOwner::Stranger, LaunchOptions { hidden }), StartupAction::RefuseStranger);
         }
+    }
+
+    /// Respuestas guionadas: cada consulta toma la siguiente.
+    struct ScriptedProbe {
+        has_owner: Vec<bool>,
+        is_knivchit: Vec<bool>,
+    }
+
+    impl OwnerProbe for ScriptedProbe {
+        async fn has_owner(&mut self) -> zbus::Result<bool> {
+            Ok(self.has_owner.remove(0))
+        }
+        async fn owner_is_knivchit(&mut self) -> bool {
+            self.is_knivchit.remove(0)
+        }
+    }
+
+    fn classify(has_owner: &[bool], is_knivchit: &[bool]) -> NameOwner {
+        let probe = ScriptedProbe { has_owner: has_owner.to_vec(), is_knivchit: is_knivchit.to_vec() };
+        let owner = tauri::async_runtime::block_on(classify_owner(probe));
+        owner.unwrap()
+    }
+
+    #[test]
+    fn an_owner_that_fails_the_check_is_asked_again_once_before_calling_it_a_stranger() {
+        assert_eq!(classify(&[false], &[]), NameOwner::Free);
+        assert_eq!(classify(&[true], &[true]), NameOwner::Knivchit);
+        assert_eq!(classify(&[true, false], &[false]), NameOwner::Free, "el dueño legítimo salió a mitad");
+        assert_eq!(classify(&[true, true], &[false, true]), NameOwner::Knivchit, "otra instancia tomó el nombre");
+        assert_eq!(classify(&[true, true], &[false, false]), NameOwner::Stranger);
     }
 
     // LIMITACIÓN: `tauri::test::mock_context` siempre arma una `Config` con

@@ -482,3 +482,37 @@ async fn stranger_warning_goes_out_as_a_desktop_notification() {
     notify_stranger_owns_name(&client).await;
     assert_eq!(*seen.lock().unwrap(), [("Knivchit".to_string(), "Knivchit no pudo iniciar".to_string())]);
 }
+
+#[tokio::test]
+async fn stranger_warning_does_not_wait_for_a_notification_service_that_never_answers() {
+    use knivchit_lib::dbus::notify_stranger_owns_name;
+    use std::collections::HashMap;
+
+    struct SilentNotifications;
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl SilentNotifications {
+        #[allow(clippy::too_many_arguments)]
+        async fn notify(
+            &self,
+            _app_name: String,
+            _replaces_id: u32,
+            _icon: String,
+            _summary: String,
+            _body: String,
+            _actions: Vec<String>,
+            _hints: HashMap<String, zbus::zvariant::OwnedValue>,
+            _timeout: i32,
+        ) -> u32 {
+            std::future::pending::<()>().await;
+            1
+        }
+    }
+
+    let bus = PrivateBus::spawn();
+    let server = bus.connect().await;
+    server.object_server().at("/org/freedesktop/Notifications", SilentNotifications).await.unwrap();
+    server.request_name("org.freedesktop.Notifications").await.unwrap();
+    let client = bus.connect().await;
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(5), notify_stranger_owns_name(&client)).await;
+    assert!(waited.is_ok(), "el arranque no espera los 25 s del timeout de D-Bus");
+}

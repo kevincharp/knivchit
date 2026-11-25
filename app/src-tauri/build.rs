@@ -19,6 +19,7 @@ const APP_COMMANDS: &[&str] = &[
     "close_picker",
     "picker_activity",
     "open_picker",
+    "insert_text",
     "get_clipboard_history",
     "pin_clipboard_entry",
     "delete_clipboard_entry",

@@ -165,7 +165,7 @@ fn check_picker<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
     check_picker_label(window.label())
 }
 
-fn check_picker_label(label: &str) -> Result<(), String> {
+pub(crate) fn check_picker_label(label: &str) -> Result<(), String> {
     if label != PICKER_LABEL {
         return Err("solo la ventana del panel puede usar este comando".to_string());
     }

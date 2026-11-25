@@ -149,22 +149,25 @@ pub async fn app_name_owner_is_trusted(connection: &Connection, trust: &CallerTr
     }
 }
 
+/// Un servicio de notificaciones que existe pero no contesta no debe demorar el cierre 25 s.
+const NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Avisa por una notificación de escritorio de que otro programa ocupa `org.knivchit.App`. Texto
-/// fijo, sin datos del usuario; si el servicio de notificaciones falla, queda en stderr.
+/// fijo, sin datos del usuario; si el servicio de notificaciones falla o no contesta, queda en stderr.
 pub async fn notify_stranger_owns_name(connection: &Connection) {
     const MESSAGE: &str =
         "Otro programa ocupa el nombre de Knivchit en el escritorio. Ciérralo y vuelve a abrir Knivchit.";
     let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> = std::collections::HashMap::new();
-    let sent = connection
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &("Knivchit", 0u32, "", "Knivchit no pudo iniciar", MESSAGE, Vec::<&str>::new(), hints, -1i32),
-        )
-        .await;
-    if sent.is_err() {
+    let body = ("Knivchit", 0u32, "", "Knivchit no pudo iniciar", MESSAGE, Vec::<&str>::new(), hints, -1i32);
+    let call = connection.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &body,
+    );
+    let sent = tokio::time::timeout(NOTIFY_TIMEOUT, call).await;
+    if !matches!(sent, Ok(Ok(_))) {
         eprintln!("knivchit: {MESSAGE}");
     }
 }

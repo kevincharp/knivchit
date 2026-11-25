@@ -8,6 +8,7 @@
 		"core:event:allow-unlisten",
 		"allow-pick-emoji",
 		"allow-close-picker",
-		"allow-picker-activity"
+		"allow-picker-activity",
+		"allow-insert-text"
 	]
 }

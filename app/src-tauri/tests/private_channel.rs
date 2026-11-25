@@ -11,7 +11,7 @@ use std::time::Duration;
 use zbus::{fdo, interface, zvariant::OwnedFd};
 
 use common::private_bus::PrivateBus;
-use knivchit_lib::dbus::{channel::{attach_channel, environ_overrides_loader, keep_attached, process_environ_is_clean, ChannelEnd, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES}, CallerTrust};
+use knivchit_lib::dbus::{channel::{attach_channel, environ_overrides_loader, keep_attached, process_environ_is_clean, ChannelEnd, SendError, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES}, CallerTrust};
 
 fn header(len: u32) -> Vec<u8> {
     len.to_be_bytes().to_vec()
@@ -126,7 +126,7 @@ async fn an_owner_that_is_not_gnome_shell_never_receives_the_descriptor() {
 
 async fn until_attached(end: &ChannelEnd) {
     for _ in 0..100 {
-        if end.0.lock().unwrap().is_some() {
+        if end.is_attached() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -149,12 +149,12 @@ async fn the_app_attaches_when_the_extension_name_gets_an_owner_and_again_when_i
     // Reinicio de la extensión: otro dueño del nombre, otro canal.
     drop(extension);
     for _ in 0..100 {
-        if end.0.lock().unwrap().is_none() {
+        if !end.is_attached() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(end.0.lock().unwrap().is_none(), "sin dueño no queda extremo");
+    assert!(!end.is_attached(), "sin dueño no queda extremo");
     let (_extension, received) = start_fake(&bus, false).await;
     until_attached(&end).await;
     assert!(received.lock().unwrap().is_some(), "el dueño nuevo recibió otro descriptor");
@@ -169,6 +169,78 @@ async fn the_app_attaches_at_startup_when_the_extension_is_already_there() {
     let watcher = tokio::spawn(keep_attached(bus.connect().await, CallerTrust::AllowAny, end.clone()));
     until_attached(&end).await;
     assert!(received.lock().unwrap().is_some());
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn the_app_end_sends_one_frame_and_fails_stably_without_a_channel() {
+    assert_eq!(ChannelEnd::default().send_text("🧉"), Err(SendError::Unavailable));
+
+    let bus = PrivateBus::spawn();
+    let (_extension, received) = start_fake(&bus, false).await;
+    let end = Arc::new(ChannelEnd::default());
+    let watcher = tokio::spawn(keep_attached(bus.connect().await, CallerTrust::AllowAny, end.clone()));
+    until_attached(&end).await;
+
+    assert_eq!(end.send_text("🧉"), Ok(()));
+    let mut extension_end = received.lock().unwrap().take().unwrap();
+    let mut buf = [0u8; 16];
+    let n = extension_end.read(&mut buf).unwrap();
+    assert_eq!(FrameDecoder::default().push(&buf[..n]).unwrap(), ["🧉"]);
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn the_app_attaches_again_when_the_extension_closes_the_channel() {
+    let bus = PrivateBus::spawn();
+    let (_extension, received) = start_fake(&bus, false).await;
+    let end = Arc::new(ChannelEnd::default());
+    let watcher = tokio::spawn(keep_attached(bus.connect().await, CallerTrust::AllowAny, end.clone()));
+    until_attached(&end).await;
+
+    // La extensión cierra su extremo (abuso de ritmo o marco inválido) sin cambiar de dueño.
+    drop(received.lock().unwrap().take());
+    for _ in 0..100 {
+        if received.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(received.lock().unwrap().is_some(), "la app volvió a adjuntar el canal");
+    until_attached(&end).await;
+    assert_eq!(end.send_text("😀"), Ok(()));
+    watcher.abort();
+}
+
+/// Extensión falsa que cierra al instante cada canal que recibe y cuenta los adjuntos.
+struct ClosingExtension(Arc<std::sync::atomic::AtomicUsize>);
+
+#[interface(name = "org.knivchit.ClipboardService")]
+impl ClosingExtension {
+    fn attach_channel(&self, fd: OwnedFd) {
+        drop(fd);
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn an_extension_that_keeps_closing_the_channel_stops_getting_reattached() {
+    let bus = PrivateBus::spawn();
+    let attaches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let extension = bus.connect().await;
+    extension
+        .object_server()
+        .at("/org/knivchit/ClipboardService", ClosingExtension(attaches.clone()))
+        .await
+        .unwrap();
+    extension.request_name("org.knivchit.ClipboardService").await.unwrap();
+    let end = Arc::new(ChannelEnd::default());
+    let watcher = tokio::spawn(keep_attached(bus.connect().await, CallerTrust::AllowAny, end.clone()));
+
+    // Adjunto inicial y tres readjuntos con 500 ms de pausa; luego se deja de insistir.
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    assert_eq!(attaches.load(std::sync::atomic::Ordering::SeqCst), 4);
+    assert!(!end.is_attached());
     watcher.abort();
 }
 
