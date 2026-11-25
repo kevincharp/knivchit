@@ -11,7 +11,7 @@ use std::time::Duration;
 use zbus::{fdo, interface, zvariant::OwnedFd};
 
 use common::private_bus::PrivateBus;
-use knivchit_lib::dbus::{channel::{attach_channel, keep_attached, ChannelEnd, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES}, CallerTrust};
+use knivchit_lib::dbus::{channel::{attach_channel, environ_overrides_loader, keep_attached, process_environ_is_clean, ChannelEnd, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES}, CallerTrust};
 
 fn header(len: u32) -> Vec<u8> {
     len.to_be_bytes().to_vec()
@@ -170,4 +170,30 @@ async fn the_app_attaches_at_startup_when_the_extension_is_already_there() {
     until_attached(&end).await;
     assert!(received.lock().unwrap().is_some());
     watcher.abort();
+}
+
+#[test]
+fn an_environment_that_overrides_the_dynamic_loader_is_detected() {
+    assert!(environ_overrides_loader(b"HOME=/home/u\0LD_PRELOAD=/tmp/x.so\0"));
+    assert!(environ_overrides_loader(b"LD_LIBRARY_PATH=/tmp\0PATH=/usr/bin\0"));
+    assert!(environ_overrides_loader(b"LD_PRELOAD=\0"), "basta con que esté definida");
+    assert!(!environ_overrides_loader(b"HOME=/home/u\0PATH=/usr/bin\0"));
+    assert!(!environ_overrides_loader(b"MY_LD_PRELOAD=1\0XLD_LIBRARY_PATH=/tmp\0"), "solo el nombre exacto");
+    assert!(!environ_overrides_loader(b""));
+}
+
+#[test]
+fn the_real_environment_of_a_process_is_read_from_proc_and_fails_closed() {
+    let spawn = |env: &[(&str, &str)]| {
+        std::process::Command::new("sleep").arg("5").env_clear().envs(env.iter().copied()).spawn().unwrap()
+    };
+    let mut clean = spawn(&[("HOME", "/nonexistent")]);
+    let mut preloaded = spawn(&[("LD_LIBRARY_PATH", "/nonexistent")]);
+    assert!(process_environ_is_clean(clean.id()), "sin variables del cargador");
+    assert!(!process_environ_is_clean(preloaded.id()), "con LD_LIBRARY_PATH");
+    assert!(!process_environ_is_clean(u32::MAX), "si no se puede leer, no es limpio");
+    for child in [&mut clean, &mut preloaded] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 }

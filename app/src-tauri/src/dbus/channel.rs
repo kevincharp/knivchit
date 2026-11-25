@@ -67,23 +67,28 @@ const ATTACH_ATTEMPTS: u32 = 5;
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(300);
 
 /// Extremo de la app del canal privado: se mantiene vivo mientras haya extensión; por ahora nadie
-/// lo lee ni escribe (la inserción es de 5.3).
+/// lo lee ni escribe (el comando que escribe es de #50).
 #[derive(Default)]
 pub struct ChannelEnd(pub Mutex<Option<UnixStream>>);
 
 /// Crea el `socketpair`, entrega un extremo a la extensión y devuelve el de la app. Antes resuelve
-/// al dueño de `org.knivchit.ClipboardService`, exige que sea `gnome-shell` y llama a SU NOMBRE
-/// ÚNICO: así el descriptor no puede ir a otro proceso que tome el nombre entre la comprobación y
-/// la llamada. La extensión, por su lado, solo atiende el adjunto si el dueño de
-/// `org.knivchit.App` es el ejecutable `knivchit`.
+/// al dueño de `org.knivchit.ClipboardService`, exige que sea `gnome-shell` (sin `LD_PRELOAD` ni
+/// `LD_LIBRARY_PATH` en su entorno) y llama a SU NOMBRE ÚNICO: así el descriptor no puede ir a otro
+/// proceso que tome el nombre entre la comprobación y la llamada. La extensión, por su lado, solo
+/// atiende el adjunto si el dueño de `org.knivchit.App` es el ejecutable `knivchit`.
 pub async fn attach_channel(connection: &zbus::Connection, trust: &CallerTrust) -> zbus::Result<UnixStream> {
-    let owner = fdo::DBusProxy::new(connection)
-        .await?
-        .get_name_owner(EXTENSION_NAME.try_into()?)
-        .await?;
-    let peer = peer_info_of(connection, BusName::Unique(owner.clone().into_inner())).await;
+    let proxy = fdo::DBusProxy::new(connection).await?;
+    let owner = proxy.get_name_owner(EXTENSION_NAME.try_into()?).await?;
+    let owner_name = BusName::Unique(owner.clone().into_inner());
+    let peer = peer_info_of(connection, owner_name.clone()).await;
     if !peer.is_some_and(|peer| trust.allows(&peer, SHELL_ONLY)) {
         return Err(zbus::Error::Failure("el dueño de la extensión no es gnome-shell".into()));
+    }
+    if let CallerTrust::Enforced { .. } = trust {
+        let pid = proxy.get_connection_credentials(owner_name).await?.process_id();
+        if !pid.is_some_and(process_environ_is_clean) {
+            return Err(zbus::Error::Failure("el gnome-shell dueño de la extensión carga bibliotecas ajenas".into()));
+        }
     }
     let (app_end, extension_end) = UnixStream::pair()?;
     let fd = zbus::zvariant::OwnedFd::from(OwnedFd::from(extension_end));
@@ -97,6 +102,19 @@ pub async fn attach_channel(connection: &zbus::Connection, trust: &CallerTrust) 
         )
         .await?;
     Ok(app_end)
+}
+
+/// Barrera parcial: un proceso del mismo usuario puede lanzar el `gnome-shell` real con una
+/// biblioteca propia. ¿Define el entorno `LD_PRELOAD` o `LD_LIBRARY_PATH` (aunque estén vacías)?
+pub fn environ_overrides_loader(environ: &[u8]) -> bool {
+    environ
+        .split(|byte| *byte == 0)
+        .any(|entry| entry.starts_with(b"LD_PRELOAD=") || entry.starts_with(b"LD_LIBRARY_PATH="))
+}
+
+/// Entorno con que arrancó el proceso (`/proc/<pid>/environ`); si no se puede leer, no es limpio.
+pub fn process_environ_is_clean(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| !environ_overrides_loader(&environ))
 }
 
 /// Adjunta el canal cuando la extensión ya está y cada vez que `org.knivchit.ClipboardService`
