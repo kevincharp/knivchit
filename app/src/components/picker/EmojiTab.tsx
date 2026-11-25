@@ -19,12 +19,14 @@ const CATEGORIES = [
 	{ group: "Flags", label: "Banderas", icon: "🏁" },
 ];
 
+export type PickVia = "click" | "keyboard";
+
 interface EmojiTabProps {
 	query: string;
 	onQueryChange: (query: string) => void;
 	recents: readonly string[];
 	focusToken: number;
-	onPick: (char: string) => void;
+	onPick: (char: string, via: PickVia) => void;
 }
 
 export function EmojiTab({
@@ -68,7 +70,7 @@ export function EmojiTab({
 			move(delta);
 		} else if (e.key === "Enter" && emojis[selected]) {
 			e.preventDefault();
-			onPick(emojis[selected].char);
+			onPick(emojis[selected].char, "keyboard");
 		}
 	};
 

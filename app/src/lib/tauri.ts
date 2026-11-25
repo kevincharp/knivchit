@@ -287,9 +287,18 @@ export async function onCapturePermissionChanged(
 export type PickerTab = "emoji" | "clipboard";
 export type PickOutcome = "copied";
 
-/** Copia (o inserta) el emoji elegido; el backend solo acepta uno de su conjunto y solo si lo pide la ventana del panel. */
+/** Copia el emoji elegido; el backend solo acepta uno de su conjunto y solo si lo pide la ventana del panel. */
 export async function pickEmoji(emoji: string): Promise<PickOutcome> {
 	return invoke<PickOutcome>("pick_emoji", { emoji });
+}
+
+/**
+ * Pide a la extensión insertar el emoji en la ventana que tenía el foco al abrir el panel. Resolver
+ * solo significa «enviado»: el canal no tiene vuelta. Rechaza con `channel_unavailable` si no hay
+ * canal con la extensión.
+ */
+export async function insertText(text: string): Promise<void> {
+	return invoke("insert_text", { text });
 }
 
 /** Cierra la ventana del panel. */

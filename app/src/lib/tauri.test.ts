@@ -39,6 +39,7 @@ import {
 	getPinImage,
 	getSettings,
 	getShortcuts,
+	insertText,
 	minimizeCurrentWindow,
 	onCapturePermissionChanged,
 	onPickerShow,
@@ -330,6 +331,8 @@ describe("permiso de captura", () => {
 		expect(invokeMock).toHaveBeenCalledWith("open_picker", {
 			tab: "clipboard",
 		});
+		await insertText("🧉");
+		expect(invokeMock).toHaveBeenCalledWith("insert_text", { text: "🧉" });
 	});
 
 	it("onPickerShow escucha «picker://show» y entrega la pestaña", async () => {

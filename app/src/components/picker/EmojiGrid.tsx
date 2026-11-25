@@ -1,10 +1,11 @@
 import { useEffect } from "react";
 import type { Emoji } from "../../lib/emoji/types";
+import type { PickVia } from "./EmojiTab";
 
 interface EmojiGridProps {
 	emojis: readonly Emoji[];
 	selected: number;
-	onPick: (char: string) => void;
+	onPick: (char: string, via: PickVia) => void;
 }
 
 export function EmojiGrid({ emojis, selected, onPick }: EmojiGridProps) {
@@ -39,7 +40,10 @@ export function EmojiGrid({ emojis, selected, onPick }: EmojiGridProps) {
 					tabIndex={-1}
 					aria-selected={i === selected}
 					title={emoji.name}
-					onClick={() => onPick(emoji.char)}
+					// Espacio o Enter sobre el botón enfocado también disparan un clic, con `detail` 0.
+					onClick={(e) =>
+						onPick(emoji.char, e.detail > 0 ? "click" : "keyboard")
+					}
 					className={`flex h-8 items-center justify-center rounded-[var(--radius-sharp)] border text-xl ${
 						i === selected
 							? "border-[var(--color-accent)] bg-[var(--color-card-hover)]"
