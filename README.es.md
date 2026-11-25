@@ -88,9 +88,9 @@ Dentro del overlay: arrastra para seleccionar, mueve o redimensiona con las ocho
 
 ## Panel de emojis (en desarrollo)
 
-Aún no está en ninguna versión publicada; esto vale para quien compila desde `main`. El panel se abre con el atajo de emojis que asignes en *Configuración*. Abierto con el botón «Abrir» de la app solo copia, aunque el aviso diga «se insertó si la ventana lo admite»: la app no sabe si la extensión insertó.
+Aún no está en ninguna versión publicada; esto vale para quien compila desde `main`. El panel se abre con el atajo de emojis que asignes en *Configuración*. Abierto con el botón «Abrir» de la app solo copia, aunque el panel se cierre tras el clic: la app no sabe si la extensión insertó.
 
-- Un **clic** en un emoji lo copia y pide a la extensión que lo inserte en la ventana que tenías enfocada al abrir el panel. Solo se inserta si esa ventana admite escribir por el método de entrada; si no, queda copiado. El panel no recibe respuesta, por eso avisa «Copiado. Se insertó si la ventana lo admite.».
+- Un **clic** en un emoji lo copia y pide a la extensión que lo inserte en la ventana que tenías enfocada al abrir el panel. Solo se inserta si esa ventana admite escribir por el método de entrada; si no, queda copiado. El panel no recibe respuesta: tras el clic se cierra sin saber si la extensión insertó, y si la extensión no está disponible se queda abierto con «Solo copiado: la extensión no está disponible».
 - **Enter y Espacio solo copian:** para insertar, la extensión exige un clic en el panel.
 - La inserción termina al cambiar de ventana o de título (por ejemplo, de pestaña), al bloquear la pantalla, tras 2 minutos sin actividad o a los 15 minutos como máximo; desde ahí el panel solo copia hasta que lo vuelvas a abrir con el atajo. No inserta con la vista de actividades abierta ni en los campos que la aplicación marca como contraseña; las peticiones de contraseña de un terminal (`sudo`, `ssh`) no se distinguen de un texto normal.
 - El panel tiene que ser una ventana Wayland nativa: con `GDK_BACKEND=x11` solo copia.

@@ -55,7 +55,7 @@ The session bus is **not confidential** against other processes of the same user
 
 1. The user opens the panel with their shortcut → the extension fixes the window that had focus as the target and opens a session.
 2. A click on an emoji → the app copies it and, through the `insert_text` command (only from the panel window, visible and focused, and only an emoji from its catalogue), writes one frame into the private socketpair. Picking with Enter or Space only copies.
-3. The extension requires a recent click on the panel, gives focus back to the target and, if there is a text field the application does not mark as a password, inserts the emoji through the input method. It does not reply: the app says «Copiado. Se insertó si la ventana lo admite.» ("Copied. Inserted if the window allows it.").
+3. The extension requires a recent click on the panel, gives focus back to the target and, if there is a text field the application does not mark as a password, inserts the emoji through the input method. It does not reply: the app closes the panel after the click without knowing whether it inserted.
 4. Switching windows or a title change (e.g. switching tabs), locking, 2 min without activity or 15 min in total end the session; from then on the panel only copies. If the extension closes the channel, the app attaches it again (with a pause and a cap on attempts).
 
 ## Module boundaries
