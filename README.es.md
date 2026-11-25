@@ -86,6 +86,16 @@ Sin la extensión el capturador funciona desde el botón de la ventana principal
 
 Dentro del overlay: arrastra para seleccionar, mueve o redimensiona con las ocho manijas, elige herramienta en la barra y termina copiando, guardando o fijando. `Esc` cancela.
 
+## Panel de emojis (en desarrollo)
+
+Aún no está en ninguna versión publicada; esto vale para quien compila desde `main`. El panel se abre con el atajo de emojis que asignes en *Configuración*. Abierto con el botón «Abrir» de la app solo copia, aunque el aviso diga «se insertó si la ventana lo admite»: la app no sabe si la extensión insertó.
+
+- Un **clic** en un emoji lo copia y pide a la extensión que lo inserte en la ventana que tenías enfocada al abrir el panel. Solo se inserta si esa ventana admite escribir por el método de entrada; si no, queda copiado. El panel no recibe respuesta, por eso avisa «Copiado. Se insertó si la ventana lo admite.».
+- **Enter y Espacio solo copian:** para insertar, la extensión exige un clic en el panel.
+- La inserción termina al cambiar de ventana o de título (por ejemplo, de pestaña), al bloquear la pantalla, tras 2 minutos sin actividad o a los 15 minutos como máximo; desde ahí el panel solo copia hasta que lo vuelvas a abrir con el atajo. No inserta con la vista de actividades abierta ni en los campos que la aplicación marca como contraseña; las peticiones de contraseña de un terminal (`sudo`, `ssh`) no se distinguen de un texto normal.
+- El panel tiene que ser una ventana Wayland nativa: con `GDK_BACKEND=x11` solo copia.
+- Si actualizas con `install.sh` con la app abierta, la extensión no la reconoce hasta que la reinicies (el ejecutable en marcha figura como borrado) y el panel solo copia.
+
 ## Cómo compilar
 
 ```sh

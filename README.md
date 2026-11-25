@@ -98,6 +98,16 @@ gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
 
 In the overlay: drag to select, move or resize with the eight handles, pick a tool from the toolbar, and finish by copying, saving or pinning. `Esc` cancels.
 
+## Emoji panel (in development)
+
+Not part of any published release yet; this applies if you build from `main`. The panel opens with the emoji shortcut you assign in *Settings*. Opened with the app's «Abrir» button it only copies, even if the notice says it was inserted if the window allows it: the app cannot tell whether the extension inserted.
+
+- A **click** on an emoji copies it and asks the extension to insert it into the window that had focus when you opened the panel. It is only inserted if that window accepts typing through the input method; otherwise it stays copied. The panel gets no reply, so it says «Copiado. Se insertó si la ventana lo admite.» ("Copied. Inserted if the window allows it.").
+- **Enter and Space only copy:** the extension requires a click on the panel to insert.
+- Insertion ends when you switch windows or the window title changes (for example, switching tabs), lock the screen, after 2 minutes without activity or after 15 minutes at most; from then on the panel only copies until you open it again with the shortcut. It does not insert while the Activities overview is open or into fields the application marks as passwords; password prompts in a terminal (`sudo`, `ssh`) cannot be told apart from normal text.
+- The panel must be a native Wayland window: with `GDK_BACKEND=x11` it only copies.
+- If you update with `install.sh` while the app is running, the extension does not recognise it until you restart it (the running executable shows as deleted) and the panel only copies.
+
 ## Build
 
 ```sh

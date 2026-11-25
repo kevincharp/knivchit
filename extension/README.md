@@ -29,6 +29,18 @@ interfaz propia ni lógica de negocio; eso es trabajo de `../app/`. Visión de c
 - **Sin animación para el overlay de captura** (título exacto `knivchit-capture-overlay`): el
   Shell lo animaría al abrirlo y cerrarlo, y delante de la foto congelada se vería como un
   efecto de movimiento.
+- **Inserta el emoji elegido en el panel** (`lib/insertFlow.js`). Al abrir el panel con el atajo
+  fija como destino la ventana que tenía el foco. La app manda el emoji por el canal privado tras un
+  clic en el panel; la extensión exige ese clic (Enter y Espacio solo copian: no ve teclas), devuelve el foco al
+  destino y lo inserta por el método de entrada si hay un campo de texto. Si no lo hay, si la
+  aplicación lo marca como contraseña o si está la vista de actividades, no inserta (las peticiones
+  de contraseña de un terminal, como `sudo` o `ssh`, no se distinguen): el emoji queda copiado por la app. No
+  contesta a la app: el motivo de una inserción no hecha solo va al registro
+  (`Knivchit: inserción no hecha (<motivo>)`, nunca el texto). La sesión termina al cambiar de
+  ventana o de título (pestañas, terminales), al cerrar el panel, al bloquear, al suspender, tras
+  120 s sin actividad o a los 15 min. El panel debe ser una ventana Wayland nativa. Si el ejecutable
+  de la app fue reemplazado (`knivchit (deleted)`, p. ej. al actualizar con `install.sh` con la app
+  abierta), la extensión no la reconoce hasta reiniciarla.
 - **Marca su presencia** tomando el nombre `org.knivchit.ClipboardService` mientras está
   activa, sin cola de espera: si otro proceso ya lo tiene, avisa y no sirve nada.
 

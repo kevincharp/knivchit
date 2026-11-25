@@ -52,6 +52,13 @@ El bus de sesión **no es confidencial** frente a otros procesos del mismo usuar
 4. El usuario dibuja la selección, la mueve o redimensiona y anota con la barra de herramientas.
 5. El frontend compone el PNG final y lo envía a Rust, que lo **guarda**, lo **copia** o lo **fija** en una ventana flotante.
 
+## Camino de una inserción (panel de emojis, en desarrollo)
+
+1. El usuario abre el panel con su atajo → la extensión fija como destino la ventana que tenía el foco y abre una sesión.
+2. Un clic en un emoji → la app lo copia y, por el comando `insert_text` (solo desde la ventana del panel, visible y con foco, y solo un emoji de su catálogo), escribe un marco en el `socketpair` privado. Elegir con Enter o Espacio solo copia.
+3. La extensión exige un clic reciente en el panel, devuelve el foco al destino y, si hay un campo de texto que la aplicación no marca como contraseña, inserta el emoji por el método de entrada. No contesta: la app avisa «Copiado. Se insertó si la ventana lo admite.».
+4. Cambiar de ventana o de título (p. ej. de pestaña), bloquear, 2 min sin actividad o 15 min en total cierran la sesión; desde ahí el panel solo copia. Si la extensión cierra el canal, la app lo vuelve a adjuntar (con pausa y un tope de intentos).
+
 ## Límites de módulos
 
 | Capa | Puede importar de | Nunca |
