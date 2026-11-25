@@ -86,7 +86,7 @@ jobs:
 
       - name: Tests de la extension
         run: |
-          for t in manifest clipboardService windowMatch callAppRetry windowPlacement monitorPick shortcuts systemBindings shortcutRecorder shortcutsDbus serviceName panelIcon appProcess insertFilter insertSession insertTarget appExecutable channelCodec privateChannel insertController loginSignals; do
+          for t in manifest clipboardService windowMatch callAppRetry windowPlacement monitorPick shortcuts systemBindings shortcutRecorder shortcutsDbus serviceName panelIcon appProcess insertFilter insertSession insertTarget appExecutable channelCodec privateChannel insertController loginSignals tokenBucket gesturePermit insertMethod insertFlow; do
             dbus-run-session -- gjs -m "extension/tests/$t.test.js"
           done
 

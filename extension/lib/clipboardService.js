@@ -3,6 +3,10 @@ import GLib from "gi://GLib";
 import { isAppExecutable } from "./appExecutable.js";
 import { APP_BUS_NAME, authorizeCaller } from "./callerAuth.js";
 import { PrivateChannel } from "./privateChannel.js";
+import { TokenBucket } from "./tokenBucket.js";
+
+const BURST_MESSAGES = 10;
+const SUSTAINED_PER_SECOND = 2;
 
 // Lógica pura del servicio D-Bus de la extensión (atajos de teclado e icono
 // de la barra). NUNCA importa gi://Shell, gi://Meta
@@ -50,7 +54,8 @@ export class ClipboardService {
   // `authorize(sender) -> Promise<{ok, reason}>`: ver authorizeBusCaller.
   // `onMessage(texto)` y `onClose(motivo)`: mensajes y cierre del canal privado con la app;
   // `motivo` es "replaced" (lo sustituyó un adjunto nuevo) o "closed" (cierre real).
-  constructor({ shortcuts = null, recorder = null, panelIcon = null, authorize, onMessage, onClose }) {
+  // `rateClock`: reloj en ms del límite de ritmo (monotónico; los tests lo sustituyen).
+  constructor({ shortcuts = null, recorder = null, panelIcon = null, authorize, onMessage, onClose, rateClock = () => GLib.get_monotonic_time() / 1000 }) {
     if (typeof authorize !== "function") throw new Error("ClipboardService necesita authorize()");
     if (typeof onMessage !== "function" || typeof onClose !== "function") throw new Error("ClipboardService necesita onMessage() y onClose()");
     this._authorize = authorize;
@@ -60,6 +65,9 @@ export class ClipboardService {
     this._onMessage = onMessage;
     this._onClose = onClose;
     this._channel = null;
+    // Uno para el servicio: volver a adjuntar no recarga las fichas. Ráfaga corta y ritmo bajo
+    // porque cada mensaje es un clic del usuario.
+    this._bucket = new TokenBucket({ capacity: BURST_MESSAGES, perSecond: SUSTAINED_PER_SECOND, clock: rateClock });
     this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(IFACE_XML, this);
   }
 
@@ -155,6 +163,7 @@ export class ClipboardService {
         const channel = new PrivateChannel(fds[0], {
           onMessage: this._onMessage,
           onClose: () => this._onClose(this._channel === channel ? "closed" : "replaced"),
+          bucket: this._bucket,
         });
         const previous = this._channel;
         this._channel = channel;

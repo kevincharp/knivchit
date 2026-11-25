@@ -1,3 +1,4 @@
+import { GesturePermit, isInsideFrame } from "./gesturePermit.js";
 import { fixTarget, trackFocus } from "./insertTarget.js";
 import { InsertSession } from "./insertSession.js";
 
@@ -17,6 +18,8 @@ export class InsertController {
   #clock;
   #monotonic;
   #openedAt = null;
+  #permit;
+  #generation = 0;
 
   constructor({ clock, monotonic, closePicker, onFinish }) {
     this.#clock = clock;
@@ -24,6 +27,39 @@ export class InsertController {
     this.#closePicker = closePicker;
     this.#onFinish = onFinish;
     this.#session = new InsertSession({ clock, monotonic, onEnd: (reason) => this.#finish(reason) });
+    this.#permit = new GesturePermit(monotonic);
+  }
+
+  get target() {
+    return this.#target;
+  }
+
+  // Cambia en cada apertura: quien espera algo de una sesión comprueba que sigue siendo la misma.
+  get generation() {
+    return this.#generation;
+  }
+
+  get panelId() {
+    return this.#panel;
+  }
+
+  isActive() {
+    return this.#session.isActive();
+  }
+
+  // Una muestra del sondeo del puntero; `frame` es el marco del panel registrado (null si no está).
+  // Un clic dentro concede el permiso de gesto y cuenta como actividad.
+  samplePointer({ x, y, pressed, frame }) {
+    const allowed = this.#panel !== null && this.#session.isActive();
+    if (this.#permit.sample({ pressed, inside: isInsideFrame({ x, y }, frame), allowed })) this.#session.touch();
+  }
+
+  consumePermit() {
+    return this.#permit.consume();
+  }
+
+  tryInsert(bytes) {
+    return this.#session.tryInsert(bytes);
   }
 
   // Solo la llama el atajo del panel. Sin destino válido (foco en Knivchit, sin ventana o sin la
@@ -37,6 +73,8 @@ export class InsertController {
     this.#appPid = appPid;
     this.#panel = panelId;
     this.#openedAt = { real: this.#clock(), mono: this.#monotonic() };
+    this.#generation++;
+    this.#permit.reset();
     this.#session.open();
     return true;
   }
@@ -83,6 +121,7 @@ export class InsertController {
     this.#target = null;
     this.#appPid = null;
     this.#panel = null;
+    this.#permit.reset();
     if (reason !== "reopened") this.#closePicker();
     this.#onFinish(reason);
   }

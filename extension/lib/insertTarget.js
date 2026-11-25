@@ -33,7 +33,7 @@ export function trackFocus(target, focus, pickerId) {
 }
 
 // Propósitos de campo de texto que se pueden rellenar. Cualquier otro valor informado
-// (contraseña, PIN o algo que no se reconoce) bloquea; null es «el sistema no informa».
+// (contraseña o algo que no se reconoce) bloquea; null es «el sistema no informa».
 const SAFE_PURPOSES = ["free_form", "alpha", "digits", "number", "phone", "url", "email", "name", "terminal"];
 
 const reject = (reason, fatal) => ({ ok: false, reason, fatal });

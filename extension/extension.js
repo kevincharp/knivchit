@@ -1,6 +1,7 @@
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
+import IBus from "gi://IBus";
 import Meta from "gi://Meta";
 import Shell from "gi://Shell";
 import St from "gi://St";
@@ -9,6 +10,8 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import { PanelIconController } from "./lib/panelIcon.js";
 import { InsertController } from "./lib/insertController.js";
+import { InsertFlow } from "./lib/insertFlow.js";
+import { describeInput } from "./lib/insertMethod.js";
 import { describeWindow } from "./lib/insertTarget.js";
 import { LOGIN_NAME, watchLoginManager } from "./lib/loginSignals.js";
 import { decideCallAppOutcome } from "./lib/callAppRetry.js";
@@ -35,6 +38,10 @@ const PICKER_COOLDOWN_MS = 250;
 // Cuánto vale el puntero/cursor anotado al pulsar el atajo: la ventana nace después y
 // para entonces el foco ya es suyo.
 const PICKER_CONTEXT_MS = 5000;
+// Los clics a una ventana Wayland ajena no llegan como eventos a la extensión: se sondea el puntero.
+const POINTER_POLL_MS = 15;
+// Tope para que el foco vuelva al destino tras activarlo (en el Shell real tardó unos 600 ms).
+const FOCUS_WAIT_MS = 1500;
 
 export default class KnivchitExtension extends Extension {
   enable() {
@@ -82,7 +89,7 @@ export default class KnivchitExtension extends Extension {
       destroyIcon: (button) => button?.destroy(),
       appRunning: this._appPid !== null,
     });
-    // Sesión de inserción (5.2): solo nace en el atajo del panel y termina por un único camino.
+    // Sesión de inserción: solo nace en el atajo del panel y termina por un único camino.
     // Reloj de pared en ms: cuenta la suspensión (el monotónico de Linux no) y, si salta hacia
     // atrás, InsertSession cierra con clock_back; el monotónico (no cuenta la suspensión) acota los retrocesos pequeños.
     this._insert = new InsertController({
@@ -91,19 +98,42 @@ export default class KnivchitExtension extends Extension {
       closePicker: () => this._closePicker(),
       onFinish: () => this._unwatchInsertSession(),
     });
-    // Sin bus del sistema solo faltan suspend y logout; la extensión se habilita igual.
+    // Sin bus del sistema solo faltan suspend y logout; la extensión se habilita igual, pero no inserta.
     this._unwatchLogin = null;
+    this._loginWatched = false;
     try {
       this._unwatchLogin = watchLoginManager(Gio.DBus.system, (reason) => this._insert?.endSession(reason), LOGIN_NAME);
+      this._loginWatched = true;
     } catch {
       console.error("Knivchit: sin bus del sistema; la sesión de inserción no se cerrará al suspender ni apagar.");
     }
+    this._inserter = new InsertFlow({
+      session: this._insert,
+      loginWatched: () => this._loginWatched,
+      activateTarget: () => {
+        const target = this._insertWatch?.targetWindow;
+        if (target) Main.activateWindow(target);
+      },
+      focusedWindowId: () => global.display.focus_window?.get_id() ?? null,
+      waitForTargetFocus: () => this._waitForTargetFocus(),
+      readState: () => this._insertState(),
+      commit: (text) => Main.inputMethod.commit(text),
+    });
     this._service = new ClipboardService({
       shortcuts: this._shortcuts,
       recorder: this._recorder,
       panelIcon: this._panelIcon,
       authorize: authorizeBusCaller(Gio.DBus.session),
-      onMessage: () => {}, // la inserción es de 5.3: por ahora el mensaje se descarta sin registrarlo
+      // Sin canal de vuelta: el motivo de una inserción no hecha (texto fijo, nunca el contenido) solo
+      // queda en el registro; avisar al usuario es de la app.
+      onMessage: (text) => {
+        this._inserter
+          ?.insert(text)
+          .then(({ ok, reason }) => {
+            if (!ok) console.log(`Knivchit: inserción no hecha (${reason})`);
+          })
+          .catch(() => console.error("Knivchit: falló una inserción"));
+      },
       onClose: (why) => {
         if (why === "closed") this._insert?.endSession("channel_closed");
       },
@@ -279,7 +309,7 @@ export default class KnivchitExtension extends Extension {
 
   _capturePickerContext() {
     const [x, y] = global.get_pointer();
-    const textFocus = Main.inputMethod.currentFocus !== null;
+    const textFocus = Main.inputMethod.currentFocus != null;
     return { pointer: { x, y }, caret: textFocus ? this._caret : null, textFocus, at: GLib.get_monotonic_time() };
   }
 
@@ -323,8 +353,8 @@ export default class KnivchitExtension extends Extension {
     this._idleIds.add(id);
   }
 
-  // Mientras hay sesión: cada cambio de foco, la destrucción del destino y un temporizador de 1 s
-  // para los plazos. Se desconecta todo al terminar (también en disable()).
+  // Mientras hay sesión: cada cambio de foco, la destrucción del destino, un temporizador de 1 s para
+  // los plazos y el sondeo del puntero del permiso de gesto. Se quita todo al terminar (también en disable()).
   _watchInsertSession(targetWindow) {
     const watch = { targetWindow };
     watch.focusId = global.display.connect("notify::focus-window", () => {
@@ -338,6 +368,13 @@ export default class KnivchitExtension extends Extension {
       this._insert.tick();
       return GLib.SOURCE_CONTINUE;
     });
+    watch.pointerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POINTER_POLL_MS, () => {
+      const [x, y, mods] = global.get_pointer();
+      const pressed = (mods & Clutter.ModifierType.BUTTON1_MASK) !== 0;
+      const panel = pressed ? this._panelUnderPointer(x, y) : null;
+      this._insert.samplePointer({ x, y, pressed, frame: panel?.get_frame_rect() ?? null });
+      return GLib.SOURCE_CONTINUE;
+    });
     this._insertWatch = watch;
   }
 
@@ -348,6 +385,45 @@ export default class KnivchitExtension extends Extension {
     global.display.disconnect(watch.focusId);
     watch.targetWindow?.disconnect(watch.unmanagedId);
     GLib.Source.remove(watch.timerId);
+    GLib.Source.remove(watch.pointerId);
+  }
+
+  // El panel registrado, solo si se ve y es lo que hay bajo el puntero: el marco por sí solo no
+  // basta si otra ventana o un menú del Shell lo tapan.
+  _panelUnderPointer(x, y) {
+    const panel = this._picker;
+    if (!panel || panel.get_id() !== this._insert.panelId || panel.minimized || !panel.showing_on_its_workspace()) return null;
+    const panelActor = panel.get_compositor_private();
+    const hit = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+    return panelActor && hit && panelActor.contains(hit) ? panel : null;
+  }
+
+  // Resuelve true cuando el foco está de verdad en el destino; false si no llega a tiempo.
+  _waitForTargetFocus() {
+    const target = this._insertWatch?.targetWindow ?? null;
+    const deadline = GLib.get_monotonic_time() + FOCUS_WAIT_MS * 1000;
+    return new Promise((resolve) => {
+      const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POINTER_POLL_MS, () => {
+        const arrived = target !== null && global.display.focus_window === target;
+        if (!arrived && GLib.get_monotonic_time() < deadline) return GLib.SOURCE_CONTINUE;
+        this._retryIds.delete(id);
+        resolve(arrived);
+        return GLib.SOURCE_REMOVE;
+      });
+      this._retryIds.add(id);
+    });
+  }
+
+  // Estado real para canInsert. El propósito y las pistas del campo solo los guarda Main.inputMethod
+  // (API privada, ya traducidos a IBus); si cambian de nombre, el propósito es desconocido y bloquea.
+  _insertState() {
+    const im = Main.inputMethod;
+    return {
+      focus: describeWindow(global.display.focus_window),
+      modalCount: Main.modalCount,
+      overviewVisible: Main.overview.visible,
+      input: im.currentFocus != null ? describeInput({ purpose: im._purpose, hints: im._hints }, { Purpose: IBus.InputPurpose, Hints: IBus.InputHints }) : null,
+    };
   }
 
   // El panel que se cierra deja de ser el vigente ya: así uno nuevo no se borra por un `_picker`
@@ -588,6 +664,8 @@ export default class KnivchitExtension extends Extension {
     this._insert?.endSession("logout");
     this._unwatchLogin?.();
     this._unwatchLogin = null;
+    this._loginWatched = false;
+    this._inserter = null;
     this._insert = null;
     this._panelIcon?.stop();
     this._panelIcon = null;

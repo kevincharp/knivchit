@@ -23,6 +23,7 @@ export const END_REASONS = [
   "clock_back",
   "target_changed",
   "target_closed",
+  "insert_failed",
 ];
 
 export class InsertSession {

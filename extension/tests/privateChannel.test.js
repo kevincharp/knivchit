@@ -32,7 +32,10 @@ const received = [];
 let closes = 0;
 const closeReasons = [];
 const connection = bus();
+// Reloj del cubo de fichas del servicio (ms): quieto salvo que el test lo avance.
+let rateNow = 0;
 const service = new ClipboardService({
+  rateClock: () => rateNow,
   authorize: authorizeBusCaller(connection, () => exe),
   onMessage: (text) => {
     received.push(text);
@@ -233,23 +236,59 @@ for (const [label, bad] of [
   eq(closeReasons.at(-1), "closed", "el EOF es un cierre real");
 }
 
-// 7b. Límite de ritmo: más de 64 mensajes en una sola lectura cierran el canal por abuso, sin entregar ninguno.
+// 7b. Límite de ritmo: un cubo de fichas del servicio (ráfaga de 10, 2 por segundo sostenidos). Si los
+// mensajes de una lectura no caben, el canal se cierra por abuso sin entregar ninguno de esa lectura.
 const flood = (n) => {
   const frames = Array.from({ length: n }, () => encodeFrame("x"));
   const all = new Uint8Array(frames.reduce((sum, f) => sum + f.length, 0));
   frames.reduce((at, f) => (all.set(f, at), at + f.length), 0);
   return all;
 };
+const abused = (c, before, delivered, label) => {
+  eq([received.length - before[0], closes - before[1]], [delivered, 1], `${label}: entregados y un cierre`);
+  eq(closeReasons.at(-1), "closed", `${label}: el abuso es un cierre real`);
+  eq(peerClosed(c.app), true, `${label}: el par ve EOF tras el abuso`);
+};
+const refill = () => (rateNow += 10_000);
+for (const [label, count] of [["65 en una lectura", 65], ["11 en una lectura", 11]]) {
+  refill();
+  const c = attach();
+  pump(100);
+  const before = [received.length, closes];
+  send(c.app, flood(count));
+  abused(c, before, 0, label);
+}
+{
+  refill();
+  const c = attach();
+  pump(100);
+  const before = [received.length, closes];
+  send(c.app, flood(10));
+  eq([received.length, closes], [before[0] + 10, before[1]], "una ráfaga de 10 se entrega");
+  c.app.close(null);
+  pump(100);
+}
+// Muchas lecturas seguidas, una cada 250 ms (media ficha): 10 de ráfaga + 9 recargadas, la 20.ª corta.
+{
+  refill();
+  const c = attach();
+  pump(100);
+  const before = [received.length, closes];
+  for (let i = 0; i < 30 && closes === before[1]; i++) {
+    if (i > 0) rateNow += 250;
+    c.app.get_output_stream().write_all(encodeFrame("x"), null);
+    pump(20);
+  }
+  pump(100);
+  abused(c, before, 19, "muchas lecturas");
+}
+// Volver a adjuntar no recarga el cubo: es del servicio, no del canal.
 {
   const c = attach();
   pump(100);
   const before = [received.length, closes];
-  send(c.app, flood(64));
-  eq([received.length, closes], [before[0] + 64, before[1]], "64 mensajes en una lectura se entregan");
-  send(c.app, flood(65));
-  eq([received.length, closes], [before[0] + 64, before[1] + 1], "65 en una lectura: ninguno entregado y canal cerrado");
-  eq(closeReasons.at(-1), "closed", "el abuso es un cierre real");
-  eq(peerClosed(c.app), true, "el par ve EOF tras el abuso");
+  send(c.app, encodeFrame("x"));
+  abused(c, before, 0, "tras volver a adjuntar");
 }
 
 // 7c. onMessage y onClose son obligatorios.

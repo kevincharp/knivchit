@@ -245,6 +245,78 @@ for (const pid of [null, 777]) {
   check(state.finished.length === 0, "sin sesión el cambio de dueño no hace nada");
 }
 
+// Permiso de gesto: el sondeo del puntero concede con un clic dentro del marco del panel REGISTRADO.
+const FRAME = { x: 0, y: 0, width: 100, height: 100 };
+const clickAt = (controller, x, frame = FRAME) => {
+  controller.samplePointer({ x, y: 10, pressed: false, frame });
+  controller.samplePointer({ x, y: 10, pressed: true, frame });
+  controller.samplePointer({ x, y: 10, pressed: false, frame });
+};
+{
+  const { controller } = make();
+  controller.open(editor, APP_PID);
+  clickAt(controller, 10);
+  check(controller.consumePermit() === false, "sin panel registrado un clic no concede");
+  controller.registerPanel(picker.id);
+  clickAt(controller, 500);
+  check(controller.consumePermit() === false, "un clic fuera del marco no concede");
+  clickAt(controller, 10, null);
+  check(controller.consumePermit() === false, "sin marco del panel no concede");
+  clickAt(controller, 10);
+  check(controller.consumePermit() === true, "un clic dentro del panel registrado concede");
+  check(controller.consumePermit() === false, "un solo uso");
+}
+{
+  const { state, controller } = make();
+  controller.open(editor, APP_PID);
+  controller.registerPanel(picker.id);
+  state.now += IDLE - 1;
+  clickAt(controller, 10);
+  state.now += IDLE - 1;
+  controller.tick();
+  check(state.finished.length === 0 && controller.isActive(), "un clic en el panel renueva la inactividad");
+  check(controller.consumePermit() === false, "el permiso caducó (más de 2 s)");
+}
+{
+  const { controller } = make();
+  controller.open(editor, APP_PID);
+  controller.registerPanel(picker.id);
+  clickAt(controller, 10);
+  controller.endSession("locked");
+  check(controller.consumePermit() === false, "terminar la sesión borra el permiso");
+  clickAt(controller, 10);
+  check(controller.consumePermit() === false, "un clic con la sesión cerrada no concede");
+}
+
+// Un botón ya pulsado al abrir la sesión no es un clic en el panel.
+{
+  const { controller } = make();
+  controller.samplePointer({ x: 10, y: 10, pressed: false, frame: FRAME });
+  controller.open(editor, APP_PID);
+  controller.registerPanel(picker.id);
+  controller.samplePointer({ x: 10, y: 10, pressed: true, frame: FRAME });
+  check(controller.consumePermit() === false, "abrir la sesión exige ver el botón suelto primero");
+}
+
+// Cada apertura es una sesión distinta: quien empezó algo en la anterior lo puede saber.
+{
+  const { controller } = make();
+  controller.open(editor, APP_PID);
+  const first = controller.generation;
+  controller.open(other, APP_PID);
+  check(controller.generation !== first, "reabrir cambia la generación");
+}
+
+// La inserción consulta la sesión: viva, destino fijado y topes por minuto.
+{
+  const { controller } = make();
+  check(controller.isActive() === false && controller.target === null, "sin sesión no hay destino");
+  check(controller.tryInsert(4).ok === false, "sin sesión no hay inserción");
+  controller.open(editor, APP_PID);
+  check(controller.isActive() === true && controller.target.id === editor.id, "con sesión el destino es el fijado");
+  check(controller.tryInsert(4).ok === true, "con sesión cuenta la inserción");
+}
+
 if (failures.length > 0) {
   for (const f of failures) printerr(`FAIL: ${f}`);
   imports.system.exit(1);
