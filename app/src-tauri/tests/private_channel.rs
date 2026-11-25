@@ -6,11 +6,12 @@ mod common;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use zbus::{fdo, interface, zvariant::OwnedFd};
 
 use common::private_bus::PrivateBus;
-use knivchit_lib::dbus::channel::{attach_channel, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES};
+use knivchit_lib::dbus::{channel::{attach_channel, keep_attached, ChannelEnd, encode_frame, FrameDecoder, FrameError, MAX_MESSAGE_BYTES}, CallerTrust};
 
 fn header(len: u32) -> Vec<u8> {
     len.to_be_bytes().to_vec()
@@ -85,7 +86,7 @@ async fn the_other_end_of_the_socketpair_reaches_the_extension_and_carries_messa
     let (_extension, received) = start_fake(&bus, false).await;
     let client = bus.connect().await;
 
-    let mut app_end = attach_channel(&client).await.unwrap();
+    let mut app_end = attach_channel(&client, &CallerTrust::AllowAny).await.unwrap();
     let mut extension_end = received.lock().unwrap().take().expect("la extensión recibió el descriptor");
 
     app_end.write_all(&encode_frame("texto 😀").unwrap()).unwrap();
@@ -100,7 +101,7 @@ async fn a_denied_attach_returns_the_error_and_leaves_no_channel() {
     let (_extension, received) = start_fake(&bus, true).await;
     let client = bus.connect().await;
 
-    assert!(attach_channel(&client).await.is_err());
+    assert!(attach_channel(&client, &CallerTrust::AllowAny).await.is_err());
     assert!(received.lock().unwrap().is_none());
 }
 
@@ -108,5 +109,65 @@ async fn a_denied_attach_returns_the_error_and_leaves_no_channel() {
 async fn without_the_extension_attach_fails() {
     let bus = PrivateBus::spawn();
     let client = bus.connect().await;
-    assert!(attach_channel(&client).await.is_err());
+    assert!(attach_channel(&client, &CallerTrust::AllowAny).await.is_err());
+}
+
+#[tokio::test]
+async fn an_owner_that_is_not_gnome_shell_never_receives_the_descriptor() {
+    let bus = PrivateBus::spawn();
+    let (_extension, received) = start_fake(&bus, false).await;
+    let client = bus.connect().await;
+
+    // El dueño del nombre es este proceso de prueba, no `gnome-shell`.
+    let result = attach_channel(&client, &CallerTrust::enforced_for_this_process()).await;
+    assert!(result.is_err(), "no se adjunta el canal a quien no es el Shell");
+    assert!(received.lock().unwrap().is_none(), "el descriptor no llegó");
+}
+
+async fn until_attached(end: &ChannelEnd) {
+    for _ in 0..100 {
+        if end.0.lock().unwrap().is_some() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("la app no adjuntó el canal a tiempo");
+}
+
+#[tokio::test]
+async fn the_app_attaches_when_the_extension_name_gets_an_owner_and_again_when_it_restarts() {
+    let bus = PrivateBus::spawn();
+    let client = bus.connect().await;
+    let end = Arc::new(ChannelEnd::default());
+    let watcher = tokio::spawn(keep_attached(client, CallerTrust::AllowAny, end.clone()));
+
+    // La extensión llega después que la app: se adjunta al aparecer el dueño del nombre.
+    let (extension, received) = start_fake(&bus, false).await;
+    until_attached(&end).await;
+    assert!(received.lock().unwrap().is_some(), "la extensión recibió su extremo");
+
+    // Reinicio de la extensión: otro dueño del nombre, otro canal.
+    drop(extension);
+    for _ in 0..100 {
+        if end.0.lock().unwrap().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(end.0.lock().unwrap().is_none(), "sin dueño no queda extremo");
+    let (_extension, received) = start_fake(&bus, false).await;
+    until_attached(&end).await;
+    assert!(received.lock().unwrap().is_some(), "el dueño nuevo recibió otro descriptor");
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn the_app_attaches_at_startup_when_the_extension_is_already_there() {
+    let bus = PrivateBus::spawn();
+    let (_extension, received) = start_fake(&bus, false).await;
+    let end = Arc::new(ChannelEnd::default());
+    let watcher = tokio::spawn(keep_attached(bus.connect().await, CallerTrust::AllowAny, end.clone()));
+    until_attached(&end).await;
+    assert!(received.lock().unwrap().is_some());
+    watcher.abort();
 }

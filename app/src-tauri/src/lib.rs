@@ -248,6 +248,20 @@ pub fn run() {
                 let _ = show_main_window(app);
             }
 
+            // Canal privado con la extensión: conexión propia (misma PID que la que posee
+            // `org.knivchit.App`, que es lo que la extensión comprueba); la tarea sostiene el extremo.
+            let channel_end = std::sync::Arc::new(dbus::channel::ChannelEnd::default());
+            tauri::async_runtime::spawn(async move {
+                let trust = dbus::CallerTrust::enforced_for_this_process();
+                let attached = match zbus::Connection::session().await {
+                    Ok(connection) => dbus::channel::keep_attached(connection, trust, channel_end).await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = attached {
+                    eprintln!("knivchit: el canal con la extensión no está disponible: {e}");
+                }
+            });
+
             // Conecta al bus de sesión real: servidor de org.knivchit.App
             // (StartCapture, ShowPicker — los llama la extensión GNOME vía
             // atajo global).

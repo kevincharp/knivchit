@@ -5,6 +5,14 @@
 
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use zbus::fdo;
+use zbus::names::BusName;
+
+use super::{peer_info_of, CallerTrust, Callers};
 
 pub const MAX_MESSAGE_BYTES: usize = 4096;
 
@@ -53,19 +61,77 @@ impl FrameDecoder {
     }
 }
 
-/// Crea el `socketpair`, entrega un extremo a la extensión y devuelve el de la app. La extensión
-/// solo atiende el adjunto si el dueño de `org.knivchit.App` es el ejecutable `knivchit`.
-pub async fn attach_channel(connection: &zbus::Connection) -> zbus::Result<UnixStream> {
+const EXTENSION_NAME: &str = "org.knivchit.ClipboardService";
+const SHELL_ONLY: Callers = Callers { shell: true, own_binary: false };
+const ATTACH_ATTEMPTS: u32 = 5;
+const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(300);
+
+/// Extremo de la app del canal privado: se mantiene vivo mientras haya extensión; por ahora nadie
+/// lo lee ni escribe (la inserción es de 5.3).
+#[derive(Default)]
+pub struct ChannelEnd(pub Mutex<Option<UnixStream>>);
+
+/// Crea el `socketpair`, entrega un extremo a la extensión y devuelve el de la app. Antes resuelve
+/// al dueño de `org.knivchit.ClipboardService`, exige que sea `gnome-shell` y llama a SU NOMBRE
+/// ÚNICO: así el descriptor no puede ir a otro proceso que tome el nombre entre la comprobación y
+/// la llamada. La extensión, por su lado, solo atiende el adjunto si el dueño de
+/// `org.knivchit.App` es el ejecutable `knivchit`.
+pub async fn attach_channel(connection: &zbus::Connection, trust: &CallerTrust) -> zbus::Result<UnixStream> {
+    let owner = fdo::DBusProxy::new(connection)
+        .await?
+        .get_name_owner(EXTENSION_NAME.try_into()?)
+        .await?;
+    let peer = peer_info_of(connection, BusName::Unique(owner.clone().into_inner())).await;
+    if !peer.is_some_and(|peer| trust.allows(&peer, SHELL_ONLY)) {
+        return Err(zbus::Error::Failure("el dueño de la extensión no es gnome-shell".into()));
+    }
     let (app_end, extension_end) = UnixStream::pair()?;
     let fd = zbus::zvariant::OwnedFd::from(OwnedFd::from(extension_end));
     connection
         .call_method(
-            Some("org.knivchit.ClipboardService"),
+            Some(owner.as_str()),
             "/org/knivchit/ClipboardService",
-            Some("org.knivchit.ClipboardService"),
+            Some(EXTENSION_NAME),
             "AttachChannel",
             &(fd,),
         )
         .await?;
     Ok(app_end)
+}
+
+/// Adjunta el canal cuando la extensión ya está y cada vez que `org.knivchit.ClipboardService`
+/// cambia de dueño (reinicio de la extensión o de la sesión). Sin dueño no queda extremo. Reintenta
+/// unas veces porque la app puede aún no haber registrado `org.knivchit.App`, que la extensión exige.
+pub async fn keep_attached(connection: zbus::Connection, trust: CallerTrust, end: Arc<ChannelEnd>) -> zbus::Result<()> {
+    let proxy = fdo::DBusProxy::new(&connection).await?;
+    let mut changes = proxy
+        .receive_name_owner_changed_with_args(&[(0, EXTENSION_NAME)])
+        .await?;
+    if proxy.name_has_owner(EXTENSION_NAME.try_into()?).await? {
+        attach_with_retries(&connection, &trust, &end).await;
+    }
+    while let Some(change) = changes.next().await {
+        if change.args()?.new_owner().is_some() {
+            attach_with_retries(&connection, &trust, &end).await;
+        } else {
+            *end.0.lock().unwrap() = None;
+        }
+    }
+    Ok(())
+}
+
+async fn attach_with_retries(connection: &zbus::Connection, trust: &CallerTrust, end: &ChannelEnd) {
+    *end.0.lock().unwrap() = None;
+    for attempt in 1..=ATTACH_ATTEMPTS {
+        match attach_channel(connection, trust).await {
+            Ok(stream) => {
+                *end.0.lock().unwrap() = Some(stream);
+                return;
+            }
+            Err(e) if attempt == ATTACH_ATTEMPTS => {
+                eprintln!("knivchit: no se pudo adjuntar el canal con la extensión: {e}");
+            }
+            Err(_) => tokio::time::sleep(ATTACH_RETRY_DELAY).await,
+        }
+    }
 }
