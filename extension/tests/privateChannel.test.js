@@ -67,15 +67,17 @@ const socketPair = () => {
 
 // Entrega el extremo de la extensión por D-Bus (en la lista de descriptores) y devuelve la respuesta.
 // `from`: conexión que llama; `count`/`handle`: descriptores en la lista y el índice declarado;
-// `notSocket`: entrega /dev/null en vez de un socket.
+// `notSocket`: entrega un archivo temporal en vez de un socket.
 const attach = ({ from = client, handle = 0, count = 1, notSocket = false } = {}) => {
   const { app, extension } = socketPair();
   const list = Gio.UnixFDList.new();
   for (let i = 0; i < count; i++) {
     if (notSocket) {
-      const fd = GLib.open("/dev/null", 0, 0);
+      // file_open_tmp y no GLib.open: el GJS de Ubuntu 22.04 (CI) no expone GLib.open.
+      const [fd, path] = GLib.file_open_tmp(null);
       list.append(fd);
       GLib.close(fd);
+      GLib.unlink(path);
     } else {
       list.append(extension.get_socket().get_fd());
     }
