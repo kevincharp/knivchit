@@ -9,10 +9,12 @@ const encoder = new TextEncoder();
 export class InsertFlow {
   #deps;
   #busy = false;
+  #insertions = 0;
 
   // `session`: InsertController. `focusedWindowId()` da el id de la ventana con foco;
   // `waitForTargetFocus()` resuelve si el foco llegó al destino a tiempo; `readState()` da foco,
-  // modales, vista de actividades y campo de texto (`input` null si no hay foco de texto).
+  // modales, vista de actividades y campo de texto (`input` null si no hay foco de texto);
+  // `returnToPanel(stillValid)` devuelve el foco al panel un poco después, si `stillValid()` sigue siendo cierto.
   constructor(deps) {
     this.#deps = deps;
   }
@@ -31,14 +33,27 @@ export class InsertFlow {
     if (!quota.ok) return reject(quota.reason);
     this.#busy = true;
     const generation = session.generation;
+    const insertion = ++this.#insertions;
+    let outcome;
     try {
-      return await this.#deliver(text, generation);
+      outcome = await this.#deliver(text, generation);
     } catch {
       this.#end("insert_failed", generation);
-      return reject("insert_failed");
+      outcome = reject("insert_failed");
     } finally {
       this.#busy = false;
     }
+    // Tras insertar (o quedar copiado) el panel recupera el foco para seguir eligiendo; tras un rechazo, no:
+    // puede haber un modal del Shell o la vista de actividades.
+    if (outcome.ok || outcome.reason === "copy_only") this.#deps.returnToPanel(() => this.#canReturn(generation, insertion));
+    return outcome;
+  }
+
+  // Una inserción posterior anula la vuelta pendiente: su propio cambio de foco no debe interrumpirse.
+  #canReturn(generation, insertion) {
+    const { session, focusedWindowId } = this.#deps;
+    if (insertion !== this.#insertions || this.#busy) return false;
+    return this.#sameSession(generation) && focusedWindowId() === session.target?.id;
   }
 
   async #deliver(text, generation) {
