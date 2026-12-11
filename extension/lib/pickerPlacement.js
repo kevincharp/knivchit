@@ -15,9 +15,9 @@ const isUsableCaret = (caret, workArea) =>
   caret !== null && (caret.width > 0 || caret.height > 0) && contains(workArea, caret.x, caret.y);
 
 /**
- * Con foco de texto el panel va a la derecha del cursor, alineado arriba; si no
- * cabe sube o pasa a la izquierda. Si el cursor no sirve va debajo del puntero y,
- * si no cabe, encima.
+ * Con foco de texto el panel va debajo de la línea del cursor (para no tapar lo
+ * que se escribe), o debajo del
+ * puntero si el cursor no sirve (Firefox informa 0×0); si no cabe, encima.
  * Sin foco de texto queda donde la ventana principal. Nunca sale por arriba ni
  * por la izquierda del área, aunque el panel no quepa.
  *
@@ -32,9 +32,9 @@ export function placePicker({ workArea, size, caret, pointer, textFocus }) {
     x = main ? main.x : workArea.x;
     y = main ? main.y : workArea.y;
   } else if (isUsableCaret(caret, workArea)) {
-    x = caret.x + caret.width + GAP;
-    y = caret.y;
-    if (x + size.width > workArea.x + workArea.width) x = caret.x - GAP - size.width;
+    x = caret.x;
+    y = caret.y + caret.height + GAP;
+    if (y + size.height > workArea.y + workArea.height) y = caret.y - GAP - size.height;
   } else {
     x = pointer.x;
     y = pointer.y + POINTER_GAP;
