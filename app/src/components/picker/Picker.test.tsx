@@ -188,13 +188,22 @@ describe("Picker", () => {
 		expect(screen.queryByText("Copiado")).toBeNull();
 	});
 
-	it("un clic copia, pide insertar y cierra el panel", async () => {
+	it("un clic copia y pide insertar sin cerrar el panel", async () => {
 		render(<Picker />);
 		fireEvent.change(search(), { target: { value: "mate" } });
 		fireEvent.click(screen.getAllByRole("option")[0], { detail: 1 });
-		await waitFor(() => expect(tauri.closePicker).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(tauri.insertText).toHaveBeenCalledTimes(1));
+		expect(tauri.closePicker).not.toHaveBeenCalled();
 		expect(tauri.pickEmoji).toHaveBeenCalledWith("🧉");
 		expect(tauri.insertText).toHaveBeenCalledWith("🧉");
+	});
+
+	it("tras insertar, Esc cierra el panel", async () => {
+		render(<Picker />);
+		fireEvent.click(screen.getAllByRole("option")[0], { detail: 1 });
+		await waitFor(() => expect(tauri.insertText).toHaveBeenCalledTimes(1));
+		fireEvent.keyDown(search(), { key: "Escape" });
+		expect(tauri.closePicker).toHaveBeenCalledTimes(1);
 	});
 
 	it("Enter solo copia: no pide insertar", async () => {

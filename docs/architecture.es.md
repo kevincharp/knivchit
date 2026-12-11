@@ -56,7 +56,7 @@ El bus de sesión **no es confidencial** frente a otros procesos del mismo usuar
 
 1. El usuario abre el panel con su atajo → la extensión fija como destino la ventana que tenía el foco y abre una sesión.
 2. Un clic en un emoji → la app lo copia y, por el comando `insert_text` (solo desde la ventana del panel, visible y con foco, y solo un emoji de su catálogo), escribe un marco en el `socketpair` privado. Elegir con Enter o Espacio solo copia.
-3. La extensión exige un clic reciente en el panel, devuelve el foco al destino y, si hay un campo de texto que la aplicación no marca como contraseña, inserta el emoji por el método de entrada. No contesta: la app cierra el panel tras el clic sin saber si insertó.
+3. La extensión exige un clic reciente en el panel, devuelve el foco al destino y, si hay un campo de texto que la aplicación no marca como contraseña, inserta el emoji por el método de entrada. No le contesta a la app; mientras la sesión sigue viva devuelve el foco al panel, que queda abierto hasta que el usuario pulsa Esc. Cualquier clic dentro del panel cuenta como ese clic, no solo uno en un emoji (límite aceptado: siguen el filtro de emoji y los topes de ritmo).
 4. Cambiar de ventana o de título (p. ej. de pestaña), bloquear, 2 min sin actividad o 15 min en total cierran la sesión; desde ahí el panel solo copia. Si la extensión cierra el canal, la app lo vuelve a adjuntar (con pausa y un tope de intentos).
 
 ## Límites de módulos

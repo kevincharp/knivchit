@@ -34,6 +34,10 @@ function make({ focusArrives = true } = {}) {
     session: controller,
     loginWatched: () => state.login,
     activateTarget: () => note("activate"),
+    returnToPanel: (stillValid) => {
+      state.stillValid = stillValid;
+      note("panel");
+    },
     focusedWindowId: () => state.focusId,
     waitForTargetFocus: async () => note("wait", state.onWait ? state.onWait() : focusArrives),
     readState: () => note("state", { ...state.shell }),
@@ -65,9 +69,52 @@ check(END_REASONS.includes("insert_failed"), "END_REASONS incluye insert_failed"
   open();
   click();
   same(await flow.insert(EMOJI), { ok: true }, "inserta por el método de entrada");
-  same(state.calls, ["activate", "wait", "state", `commit:${EMOJI}`, "state"], "orden de los pasos");
+  same(state.calls, ["activate", "wait", "state", `commit:${EMOJI}`, "state", "panel"], "orden de los pasos: el foco vuelve al panel");
   check(controller.isActive(), "la sesión sigue viva tras insertar");
   same(await flow.insert(EMOJI), { ok: false, reason: "no_gesture" }, "el permiso era de un solo uso");
+  click();
+  same(await flow.insert(EMOJI), { ok: true }, "otro clic en el panel inserta otro emoji");
+}
+
+// La vuelta al panel es diferida: solo ocurre si sigue la misma sesión y el foco sigue en el destino.
+{
+  const { state, controller, flow, open, click } = make();
+  open();
+  click();
+  same(await flow.insert(EMOJI), { ok: true }, "inserta");
+  state.focusId = editor.id;
+  check(state.stillValid() === true, "foco en el destino y sesión viva: vuelve al panel");
+  state.focusId = win(5).id;
+  check(state.stillValid() === false, "el usuario se fue a otra ventana: no vuelve al panel");
+  state.focusId = editor.id;
+  controller.endSession("locked");
+  check(state.stillValid() === false, "sesión cerrada: no vuelve al panel");
+}
+{
+  const { state, flow, open, click } = make();
+  open();
+  click();
+  same(await flow.insert(EMOJI), { ok: true }, "inserta");
+  const firstReturn = state.stillValid;
+  click();
+  let release;
+  state.onWait = () => new Promise((resolve) => (release = resolve));
+  const second = flow.insert(EMOJI);
+  state.focusId = editor.id;
+  check(firstReturn() === false, "durante otra inserción la vuelta pendiente no se activa");
+  release(true);
+  same(await second, { ok: true }, "la segunda inserción termina");
+  check(firstReturn() === false, "la vuelta de una inserción anterior queda anulada");
+  check(state.stillValid() === true, "la vuelta de la última inserción sigue valiendo");
+}
+{
+  const { state, controller, flow, open, click } = make();
+  open();
+  click();
+  same(await flow.insert(EMOJI), { ok: true }, "inserta");
+  state.focusId = editor.id;
+  controller.open(editor, APP_PID);
+  check(state.stillValid() === false, "otra sesión abierta: no vuelve al panel");
 }
 
 // Sin campo de texto en el método de entrada (null o sin informar) no se inserta: queda copiado.
@@ -78,6 +125,7 @@ for (const input of [null, undefined]) {
   state.shell.input = input;
   same(await flow.insert(EMOJI), { ok: false, reason: "copy_only" }, `campo ${input}: solo queda copiado`);
   check(!state.calls.some((c) => c.startsWith("commit")), `campo ${input}: sin confirmar texto`);
+  check(state.calls.at(-1) === "panel", `campo ${input}: el foco vuelve al panel`);
   check(controller.isActive(), `campo ${input}: la sesión sigue`);
 }
 
@@ -151,6 +199,7 @@ for (const focusId of [editor.id, null]) {
   click();
   same(await flow.insert(EMOJI), { ok: false, reason: "focus_timeout" }, "sin foco en el destino no se inserta");
   same(state.finished, ["target_changed"], "y la sesión termina");
+  check(!state.calls.includes("panel"), "sin sesión el foco no vuelve al panel");
   check(!state.calls.some((c) => c.startsWith("commit")), "sin insertar");
 }
 
@@ -162,6 +211,7 @@ for (const focusId of [editor.id, null]) {
   state.onWait = () => (controller.endSession("locked"), true);
   same(await flow.insert(EMOJI), { ok: false, reason: "no_session" }, "sesión cerrada durante la espera");
   check(!state.calls.some((c) => c.startsWith("commit")), "sin insertar");
+  check(!state.calls.includes("panel"), "sesión cerrada: el foco no vuelve al panel");
 }
 
 // canInsert con el estado real: lo no fatal solo rechaza, lo fatal cierra.
@@ -181,6 +231,7 @@ for (const [label, shell, reason, fatal] of [
   same(await flow.insert(EMOJI), { ok: false, reason }, label);
   check(!state.calls.some((c) => c.startsWith("commit")), `${label}: sin insertar`);
   check(controller.isActive() === !fatal, `${label}: la sesión ${fatal ? "termina" : "sigue"}`);
+  check(!state.calls.includes("panel"), `${label}: el foco no vuelve al panel`);
   if (fatal) same(state.finished, ["target_changed"], `${label}: motivo de cierre`);
 }
 
@@ -193,6 +244,7 @@ for (const [label, shell, reason, fatal] of [
   same(await flow.insert(EMOJI), { ok: false, reason: "shell_modal" }, "la revalidación tras insertar falla");
   check(!controller.isActive(), "y cierra la sesión aunque el fallo no sea fatal antes");
   same(state.finished, ["target_changed"], "con target_changed");
+  check(!state.calls.includes("panel"), "sesión cerrada: el foco no vuelve al panel");
 }
 
 // Un fallo del Shell al insertar cierra la sesión.
@@ -203,6 +255,7 @@ for (const [label, shell, reason, fatal] of [
   state.commitThrows = true;
   same(await flow.insert(EMOJI), { ok: false, reason: "insert_failed" }, "una excepción al insertar");
   same(state.finished, ["insert_failed"], "cierra la sesión con insert_failed");
+  check(!state.calls.includes("panel"), "tras un fallo el foco no vuelve al panel");
 }
 
 // Si durante la espera se abre otra sesión, el fallo de la vieja no cierra la nueva.
@@ -218,6 +271,7 @@ for (const [label, shell, reason, fatal] of [
   same(state.finished, ["reopened"], "la sesión nueva no se cierra");
   check(controller.isActive(), "la sesión nueva sigue viva");
   check(!state.calls.includes("state"), "ni se comprueba ni se inserta");
+  check(!state.calls.includes("panel"), "ni se toca el foco de la sesión nueva");
 }
 
 // Deshabilitar la extensión a mitad (cierra con logout): lo que quedaba no se ejecuta.

@@ -42,6 +42,8 @@ const PICKER_CONTEXT_MS = 5000;
 const POINTER_POLL_MS = 15;
 // Tope para que el foco vuelva al destino tras activarlo (en el Shell real tardó unos 600 ms).
 const FOCUS_WAIT_MS = 1500;
+// Mutter entrega el texto del método de entrada en un idle posterior: un cambio de foco inmediato podría perderlo.
+const PANEL_RETURN_MS = 100;
 
 export default class KnivchitExtension extends Extension {
   enable() {
@@ -113,6 +115,16 @@ export default class KnivchitExtension extends Extension {
       activateTarget: () => {
         const target = this._insertWatch?.targetWindow;
         if (target) Main.activateWindow(target);
+      },
+      returnToPanel: (stillValid) => {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PANEL_RETURN_MS, () => {
+          this._retryIds.delete(id);
+          const panel = this._picker;
+          const registered = panel && panel.get_id() === this._insert?.panelId;
+          if (registered && stillValid() && Main.modalCount === 0) Main.activateWindow(panel);
+          return GLib.SOURCE_REMOVE;
+        });
+        this._retryIds.add(id);
       },
       focusedWindowId: () => global.display.focus_window?.get_id() ?? null,
       waitForTargetFocus: () => this._waitForTargetFocus(),

@@ -84,9 +84,8 @@ export function Picker() {
 			return;
 		}
 		try {
+			// El panel sigue abierto: la extensión le devuelve el foco y Esc lo cierra.
 			await insertText(char);
-			// Sin canal de vuelta la app no sabe si se insertó; con el foco ya en el destino, el panel se cierra.
-			closePicker();
 		} catch (e) {
 			setFlash(
 				e === "channel_unavailable" ? NO_CHANNEL_NOTICE : "Solo copiado",
